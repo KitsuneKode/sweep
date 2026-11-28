@@ -69,7 +69,7 @@
   --step-lead: clamp(1.125rem, 1.02rem + 0.45vw, 1.375rem);
   --step-h3: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
   --step-h2: clamp(2rem, 1.45rem + 2.3vw, 3.5rem);
-  --step-display: clamp(2.375rem, 1.4rem + 4.9vw, 5.75rem);
+  --step-display: clamp(2.375rem, 1.4rem + 3.8vw, 4.75rem);
 
   --frame: 82rem;
   --gutter: clamp(1rem, 0.4rem + 2.6vw, 2.5rem);
@@ -467,17 +467,25 @@ body:has(.sw) {
 .sw-hero-cmd {
   max-inline-size: 26rem;
 }
-/* At narrow viewports (e.g. 320px), wrap hero commands instead of truncating them,
-   while keeping single-line layout at desktop widths where they already fit. */
+/* Commands are atomic. If one is too long, the value scrolls inside the row
+   while the copy action remains pinned and visible. */
 .sw-hero-cmd button {
-  align-items: flex-start;
+  align-items: center;
 }
 .sw-hero-cmd .truncate {
-  white-space: normal;
-  overflow: visible;
+  display: block;
+  white-space: pre;
+  overflow-x: auto;
+  overflow-y: hidden;
   text-overflow: clip;
-  overflow-wrap: break-word;
+  scrollbar-width: none;
   line-height: 1.35;
+}
+.sw-hero-cmd .truncate::-webkit-scrollbar {
+  display: none;
+}
+.sw-copy-label-short {
+  display: none;
 }
 
 /* The demo window. */
@@ -2132,15 +2140,15 @@ body:has(.sw) {
 
 /* ── Direction C+ landing centerpiece ───────────────────────────────── */
 .sw-hero-grid {
-  align-items: center;
+  align-items: start;
 }
 .sw-hero-copy {
-  flex: 1 1 23rem;
-  max-inline-size: 38rem;
+  flex: 1.15 1 26rem;
+  max-inline-size: 42rem;
 }
 .sw-hero-demo {
-  flex: 1 1 28rem;
-  min-inline-size: min(100%, 27rem);
+  flex: 0.85 1 26rem;
+  min-inline-size: min(100%, 24rem);
 }
 .sw-storage-card {
   margin: 0;
@@ -2377,6 +2385,15 @@ body:has(.sw) {
 }
 
 @media (max-width: 520px) {
+  .sw-copy-label-full {
+    display: none;
+  }
+  .sw-copy-label-short {
+    display: inline;
+  }
+  .sw-hero-actions .sw-btn {
+    justify-content: center;
+  }
   .sw-hero-demo {
     min-inline-size: 100%;
   }

@@ -139,7 +139,12 @@ function Hero() {
               <span className="sw-icon-swap" key={copied ? "done" : "idle"} aria-hidden="true">
                 {copied ? <Check /> : <Copy />}
               </span>
-              {copied ? "Prompt copied" : "Copy prompt for your coding agent"}
+              <span className="sw-copy-label-full">
+                {copied ? "Prompt copied" : "Copy prompt for your coding agent"}
+              </span>
+              <span className="sw-copy-label-short">
+                {copied ? "Prompt copied" : "Copy agent prompt"}
+              </span>
             </button>
           </div>
           <div className="sw-hero-cmds">
@@ -210,16 +215,18 @@ function StorageCard() {
           ))}
       </div>
       <ul className="sw-storage-legend">
-        {LANDING_SCAN_FIXTURE.segments.map((segment) => {
-          const Icon = COST_ICONS[segment.cost];
-          return (
-            <li key={segment.cost} data-cost={segment.cost}>
-              <Icon aria-hidden="true" />
-              <span>{segment.label}</span>
-              <strong>{formatBinaryBytes(segment.bytes)}</strong>
-            </li>
-          );
-        })}
+        {LANDING_SCAN_FIXTURE.segments
+          .filter((segment) => segment.bytes > 0)
+          .map((segment) => {
+            const Icon = COST_ICONS[segment.cost];
+            return (
+              <li key={segment.cost} data-cost={segment.cost}>
+                <Icon aria-hidden="true" />
+                <span>{segment.label}</span>
+                <strong>{formatBinaryBytes(segment.bytes)}</strong>
+              </li>
+            );
+          })}
       </ul>
       <p className="sw-storage-insight">
         <span aria-hidden="true" />
