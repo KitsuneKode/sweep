@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix="sweep-engine-binding-", dir=REPO / "tar
             if staged.exists() or "scan" not in calls(checked_log):
                 raise RuntimeError("the checked engine did not run the scan and swap itself out")
             os.write(master, b"s")
-            wait_until(lambda: "Review queue (2)" in text())
+            wait_until(lambda: re.search(r"2\s+queued", re.sub(r"\s+", " ", text())) is not None)
             os.write(master, b"x")
             wait_until(lambda: "permanent deletion" in text() and "y  Delete" in text())
             os.write(master, b"y")
