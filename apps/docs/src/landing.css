@@ -1807,7 +1807,8 @@ body:has(.sw) {
   overflow-wrap: anywhere;
 }
 .sw-install {
-  flex: 1 1 20rem;
+  /* Wide enough for the npm, Bun and Homebrew commands on one line. */
+  flex: 1 1 26rem;
   display: grid;
   gap: 0.75rem;
   padding: 1.25rem;
@@ -2130,6 +2131,26 @@ body:has(.sw) {
   }
   .sw-rules :is(th, td):nth-child(2) {
     display: none;
+  }
+  /* Give the rule text the width; the result badge may break before a flag. */
+  .sw-rules :is(th, td) {
+    padding-inline: 0.75rem;
+  }
+  .sw-rules td:first-child {
+    padding-inline-start: 2.1rem;
+  }
+  .sw-rules-box {
+    inset-inline-start: 0.75rem;
+  }
+  /* The rule column takes the spare width; the result column shrinks to its badge. */
+  .sw-rules :is(th, td):first-child {
+    inline-size: 100%;
+  }
+  .sw-rules-result {
+    white-space: normal;
+  }
+  .sw-rules-word {
+    white-space: nowrap;
   }
   .qd-row label {
     grid-template-columns: 1.25rem minmax(0, 1fr) auto;
