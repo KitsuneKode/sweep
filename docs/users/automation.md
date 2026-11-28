@@ -176,6 +176,15 @@ unconditionally if passed to `sweep apply --plan`.
   (`"ok"`, `"empty"`, `"stale"`, or `"error"`). When no cache entry exists yet,
   `--cache-only` exits `0` with `source: "cache"`, `stale: true`,
   `state: "stale"`, and `projectsSummary: null`.
+- **Concurrent widgets:** Several `sweep widget` processes (two panels, or a
+  panel plus a manual `--refresh`) can update the cache at once. Each write
+  takes `widget-v1.json.lock` next to the cache, re-reads the file and adds
+  its root, so no process drops another's root. A writer waits for the lock
+  for at most 500 ms, and never past `--timeout`. If it can't get the lock,
+  it skips the cache write: the live snapshot is still printed, and with
+  `--refresh` the run fails with the same "could not save the widget cache"
+  error as any other cache write failure. A lock left by a crashed writer is
+  ignored after 10 seconds.
 - **Streaming progress (`--json-stream`):** Emits `widget_started`, coalesced
   `widget_progress` frames (`<= 12 Hz`), and a final `widget_snapshot` (or
   `widget_error` with a non-zero exit code). Error messages are plain,

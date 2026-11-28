@@ -31,6 +31,7 @@ import {
   readWidgetCacheEntry,
   readWidgetDiskInfo,
   widgetErrorForCode,
+  WIDGET_CACHE_LOCK_WAIT_MS,
   writeWidgetCacheEntry,
 } from "@kitsunekode/sweep-core/widget";
 import { formatBytes, printError } from "@kitsunekode/sweep-display";
@@ -69,6 +70,12 @@ export function widgetDeadlineExceeded(
   now: number = performance.now(),
 ): boolean {
   return timedOut || now - startedAt >= timeoutMs;
+}
+
+/** Lock wait for the cache write: the default, capped by the time left before --timeout. */
+export function widgetCacheLockWaitMs(startedAt: number, timeoutMs: number, now: number): number {
+  const remaining = Math.floor(timeoutMs - (now - startedAt));
+  return Math.max(0, Math.min(WIDGET_CACHE_LOCK_WAIT_MS, remaining));
 }
 
 export function createWidgetScanCancellation(timeoutMs: number) {
@@ -370,6 +377,10 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
     const controller = cancellation.controller;
     const deadlineExceeded = () =>
       widgetDeadlineExceeded(startedAt, timeoutMs, cancellation.timedOut);
+    // Another widget process may hold the cache lock. Wait for it only within
+    // what is left of --timeout; on timeout the write is skipped and reported
+    // like any other cache write failure.
+    const cacheLockWaitMs = () => widgetCacheLockWaitMs(startedAt, timeoutMs, performance.now());
 
     try {
       if (opts.jsonStream) {
@@ -479,7 +490,9 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
             elapsedMs: Math.round(performance.now() - startedAt),
           });
         }
-        const cachePersisted = writeWidgetCacheEntry(snapshot);
+        const cachePersisted = writeWidgetCacheEntry(snapshot, {
+          lockWaitMs: cacheLockWaitMs(),
+        });
         if (opts.refresh && !cachePersisted) {
           await emitWidgetErrorAndExit(targetDir, widgetCacheWriteError(), EXIT.FAILURE, {
             json: opts.json,
@@ -521,7 +534,7 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
           elapsedMs: Math.round(performance.now() - startedAt),
         });
       }
-      const cachePersisted = writeWidgetCacheEntry(snapshot);
+      const cachePersisted = writeWidgetCacheEntry(snapshot, { lockWaitMs: cacheLockWaitMs() });
       if (opts.refresh && !cachePersisted) {
         await emitWidgetErrorAndExit(targetDir, widgetCacheWriteError(), EXIT.FAILURE, {
           json: opts.json,
