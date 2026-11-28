@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -24,12 +24,23 @@ import {
   assertDangerousConsent,
   assertOpenTuiAvailable,
   executePlanDeletion,
+  formatConfirmPlanPrompt,
   isOpenTuiAvailable,
   openTuiMissingMessage,
   resetEngineFallbackNoteForTest,
   resolveEngineBackend,
   resolveScanTarget,
 } from "./shared.js";
+
+// Fake engines in this file are `#!` scripts, which need the development opt-in.
+const previousScriptEngineOptIn = process.env.SWEEP_ALLOW_SCRIPT_ENGINE;
+beforeAll(() => {
+  process.env.SWEEP_ALLOW_SCRIPT_ENGINE = "1";
+});
+afterAll(() => {
+  if (previousScriptEngineOptIn === undefined) delete process.env.SWEEP_ALLOW_SCRIPT_ENGINE;
+  else process.env.SWEEP_ALLOW_SCRIPT_ENGINE = previousScriptEngineOptIn;
+});
 
 const roots: string[] = [];
 const previousConfig = process.env.SWEEP_CONFIG_DIR;
@@ -158,6 +169,53 @@ test("an unavailable engine leaves a complete unattempted journal and releases i
     else process.env.SWEEP_ENGINE_PATH = previousEngine;
   }
 });
+
+test.skipIf(process.platform === "win32")(
+  "an engine replaced after its capability check leaves an unattempted journal",
+  async () => {
+    const plan = await fixture();
+    const root = dirname(plan.targetDir);
+    const engine = join(root, "engine");
+    const replacement = join(root, "replacement");
+    const started = join(root, "started");
+    const fake = (swap: boolean) => `#!/usr/bin/env bun
+import {renameSync, writeFileSync} from "node:fs";
+if (process.argv[2] === "--capabilities") {
+  ${swap ? `renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(engine)});` : ""}
+  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.exit(0);
+}
+if (process.argv[2] === "apply") writeFileSync(${JSON.stringify(started)}, "apply started");
+process.exit(4);
+`;
+    writeFileSync(replacement, fake(false));
+    writeFileSync(engine, fake(true));
+    chmodSync(replacement, 0o700);
+    chmodSync(engine, 0o700);
+    const previousEngine = process.env.SWEEP_ENGINE_PATH;
+    process.env.SWEEP_ENGINE_PATH = engine;
+    try {
+      await expect(executePlanDeletion(plan, "rust", { quiet: true })).rejects.toMatchObject({
+        applyOutcome: "not_started",
+        refusalCode: "engine_unavailable",
+      });
+      const journals = join(process.env.SWEEP_CONFIG_DIR!, "journals");
+      const { recoverApplyJournal } = await import("@kitsunekode/sweep-core/apply-session");
+      const recovered = recoverApplyJournal(join(journals, readdirSync(journals)[0]!));
+      expect(recovered.complete).toBe(true);
+      expect(recovered.candidates).toHaveLength(plan.selectedCandidateIds.length);
+      expect(recovered.candidates.every((candidate) => candidate.status === "unattempted")).toBe(
+        true,
+      );
+      expect(existsSync(started)).toBe(false);
+      expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
+      expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(false);
+    } finally {
+      if (previousEngine === undefined) delete process.env.SWEEP_ENGINE_PATH;
+      else process.env.SWEEP_ENGINE_PATH = previousEngine;
+    }
+  },
+);
 
 test("cancelling fresh sizing returns an authoritative unattempted partition", async () => {
   const plan = await fixture();
@@ -575,3 +633,33 @@ test.skipIf(!hasGit)(
     }
   },
 );
+
+test("formatConfirmPlanPrompt includes target, symlink resolution, and live-verified dangerous count for apply --plan", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sweep-confirm-prompt-"));
+  roots.push(root);
+  const target = join(root, "proj");
+  mkdirSync(join(target, "node_modules"), { recursive: true });
+  mkdirSync(join(target, "target"), { recursive: true });
+  writeFileSync(join(target, "node_modules", "a.js"), "x".repeat(1024));
+  writeFileSync(join(target, "target", "keep.txt"), "y".repeat(2048));
+
+  const { plan } = await scanToPlan(target, DEFAULT_CONFIG, {
+    selectionPolicy: { mode: "all", includeDangerous: true },
+  });
+
+  // Even if a saved plan tampers with riskTier on unmarked `target`, live
+  // classification still flags it as dangerous in the confirmation prompt.
+  const tampered: ScanPlan = {
+    ...plan,
+    candidates: plan.candidates.map((c) => ({ ...c, riskTier: "safe" })),
+  };
+  const prompt = await formatConfirmPlanPrompt(tampered, { mode: "plan" });
+  expect(prompt).toContain("Apply plan with 2 items");
+  expect(prompt).toContain(target);
+  expect(prompt).toContain("· 1 dangerous");
+
+  const trashPrompt = await formatConfirmPlanPrompt(tampered, { mode: "plan", trash: true });
+  expect(trashPrompt).toContain("Move 2 plan items to .sweep-trash");
+  expect(trashPrompt).toContain(target);
+  expect(trashPrompt).toContain("· 1 dangerous");
+});

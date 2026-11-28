@@ -207,6 +207,33 @@ describe("widget summary and trust invariants", () => {
     });
   });
 
+  test("surfaces uniqueReclaimableBytes alongside apparent reclaimableBytes for hardlinked stores", () => {
+    const plan = makePlan([
+      makeCandidate({ id: "nm_a", estimatedBytes: 10 * 1024, uniqueBytes: 1024 }),
+      makeCandidate({ id: "nm_b", estimatedBytes: 10 * 1024, uniqueBytes: 1024 }),
+    ]);
+    plan.summary.uniqueTotalBytes = 2 * 1024;
+
+    const summary = summarizeWidgetProjects(plan, { nowMs: NOW });
+    expect(summary.reclaimableBytes).toBe(20 * 1024);
+    expect(summary.uniqueReclaimableBytes).toBe(2 * 1024);
+    expect(summary.uniqueBytesPartial).toBeUndefined();
+  });
+
+  test("propagates uniqueBytesPartial when bounded hardlink tracking is incomplete", () => {
+    const plan = makePlan([
+      makeCandidate({ id: "nm_a", estimatedBytes: 10 * 1024, uniqueBytes: 1024 }),
+      makeCandidate({ id: "nm_b", estimatedBytes: 10 * 1024, uniqueBytes: 1024 }),
+    ]);
+    plan.summary.uniqueTotalBytes = 2 * 1024;
+    plan.summary.uniqueBytesPartial = true;
+
+    const summary = summarizeWidgetProjects(plan, { nowMs: NOW });
+    expect(summary.reclaimableBytes).toBe(20 * 1024);
+    expect(summary.uniqueReclaimableBytes).toBe(2 * 1024);
+    expect(summary.uniqueBytesPartial).toBe(true);
+  });
+
   test("caps topKinds at 8 and topProjects at 10 for bounded output size", () => {
     const kinds = [
       "node_modules",

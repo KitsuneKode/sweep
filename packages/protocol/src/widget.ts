@@ -83,8 +83,18 @@ export interface WidgetProjectSummary {
 }
 
 export interface WidgetProjectsSummary {
-  /** Safe + caution bytes only. Guarded (dangerous/blocked) bytes are never included. */
+  /** Safe + caution apparent bytes only. Guarded (dangerous/blocked) bytes are never included. */
   reclaimableBytes: number;
+  /**
+   * Estimated freed bytes accounting for shared hardlinks (pnpm/Bun stores),
+   * bounded by dev+ino tracking. Absent when candidate unique sizes are unavailable.
+   */
+  uniqueReclaimableBytes?: number;
+  /**
+   * `true` when bounded hardlink tracking hit its cap or was incomplete;
+   * surfaces should show apparent bytes with a qualifier instead of a smaller total.
+   */
+  uniqueBytesPartial?: boolean;
   safeBytes: number;
   cautionBytes: number;
   /** Dangerous + blocked bytes, reported separately so they never inflate reclaimableBytes. */

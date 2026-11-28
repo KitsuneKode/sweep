@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -139,6 +140,31 @@ describe("CLI sweep widget", () => {
       writeFileSync(snapFile, res.stdout);
       const applyRes = runCli(["apply", "--plan", snapFile, "--dry-run", "--json"]);
       expect(applyRes.exitCode).toBe(3);
+    });
+
+    test(`widget --json (${engine} engine): surfaces unique freed bytes for hardlinked stores`, () => {
+      const workspace = dir(`hardlink-workspace-${engine}`);
+      const storeFile = join(workspace, "store", "payload.bin");
+      mkdirSync(join(workspace, "store"), { recursive: true });
+      writeFileSync(storeFile, "x".repeat(4096));
+
+      for (const project of ["app-a", "app-b"]) {
+        mkdirSync(join(workspace, project, "node_modules"), { recursive: true });
+        writeFileSync(join(workspace, project, "package.json"), `{"name":"${project}"}\n`);
+        linkSync(storeFile, join(workspace, project, "node_modules", "payload.bin"));
+      }
+
+      const engineEnv = engine === "rust" ? { SWEEP_ENGINE_PATH: LOCAL_RUST_ENGINE } : {};
+      const res = runCli(["widget", workspace, "--json", "--engine", engine], engineEnv);
+      expect(res.exitCode).toBe(0);
+      const snapshot = JSON.parse(res.stdout) as WidgetSnapshot;
+      expect(validateSnapshot(snapshot)).toBe(true);
+
+      const summary = snapshot.projectsSummary!;
+      expect(summary.reclaimableBytes).toBe(8192);
+      expect(summary.uniqueReclaimableBytes).toBeDefined();
+      expect(summary.uniqueReclaimableBytes!).toBeLessThan(summary.reclaimableBytes);
+      expect(summary.uniqueBytesPartial).toBeUndefined();
     });
   }
 
