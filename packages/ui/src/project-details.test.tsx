@@ -7,6 +7,7 @@ import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { gitBranch } from "./project-details.js";
 import { ProjectDetails } from "./ProjectDetails.js";
+import { categoryGlyph, resolveIconMode } from "./presentation.js";
 import { buildProjectRows, buildProjects } from "./projects.js";
 import { ProjectsView } from "./ProjectsView.js";
 import { darkTheme } from "./theme.js";
@@ -313,6 +314,67 @@ describe("ProjectDetails terminal sanitization", () => {
       }
     });
   }
+
+  test("details legend wraps whole cost entries without stranding a category glyph", async () => {
+    const now = Date.now();
+    const projectRoot = join(root, "legacy-billing-engine");
+    mkdirSync(projectRoot, { recursive: true });
+    const candidates = [
+      [".turbo", 176 * 1024],
+      ["node_modules", 781 * 1024],
+      ["target", 635 * 1024],
+    ].map(
+      ([kind, bytes], index) =>
+        ({
+          id: `c${index}`,
+          path: join(projectRoot, String(kind)),
+          name: String(kind),
+          kind: String(kind),
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: Number(bytes),
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        }) as ScanCandidate,
+    );
+    const [project] = buildProjects(candidates, new Set(), root, now);
+
+    let setup!: Awaited<ReturnType<typeof testRender>>;
+    await act(async () => {
+      setup = await testRender(
+        <ProjectDetails
+          project={project!}
+          selectedIds={new Set()}
+          tokens={darkTheme}
+          width={44}
+          height={34}
+          now={now}
+        />,
+        { width: 44, height: 34 },
+      );
+    });
+    try {
+      await setup.renderOnce();
+      const lines = setup.captureCharFrame().split("\n");
+      const glyphs = (["cache", "install", "build"] as const).map((cost) =>
+        categoryGlyph(cost, resolveIconMode(), false),
+      );
+      expect(lines.some((line) => glyphs.some((glyph) => line.trimEnd().endsWith(glyph)))).toBe(
+        false,
+      );
+      const buildLine = lines.find((line) => line.includes("build 635 KiB"));
+      expect(buildLine).toBeDefined();
+      expect(buildLine!.trimStart().startsWith("build 635 KiB")).toBe(false);
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
 
   test("zero queued projects read as none of their kinds", async () => {
     const now = Date.parse("2026-11-27T12:00:00Z");

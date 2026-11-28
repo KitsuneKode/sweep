@@ -15,6 +15,7 @@ import {
   categoryGlyph,
   concatStyled,
   keycap,
+  layoutStyledUnits,
   primaryKeycap,
   QUEUE_GLYPH,
   queueState,
@@ -137,29 +138,24 @@ function heroSegments(
 }
 
 /** "● cache 2.1 GiB   ● install 38.6 GiB": whole entries only, 1-cell category icons. */
-function costLegend(
+function costLegendLines(
   byCost: readonly CostShare[],
   color: Record<RebuildCost, string>,
   tokens: ThemeTokens,
   width: number,
   iconMode: IconMode,
   isNoColor: boolean,
-): StyledText {
-  let out = t``;
-  let used = 0;
-  for (const share of byCost) {
+): StyledText[] {
+  const entries = byCost.map((share) => {
     const label = share.cost === "unknown" ? "custom" : share.cost;
     const sizeStr = formatBytes(share.bytes);
     const glyph = categoryGlyph(share.cost, iconMode, isNoColor);
-    const text = `${label} ${sizeStr}`;
-    const cost = (used > 0 ? 3 : 0) + cellWidth(glyph) + 1 + cellWidth(text);
-    out = concatStyled(
-      out,
-      t`${used > 0 ? "   " : ""}${fg(color[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(tokens.textSecondary)(sizeStr)}`,
-    );
-    used += cost;
-  }
-  return out;
+    return {
+      width: cellWidth(glyph) + 1 + cellWidth(label) + 1 + cellWidth(sizeStr),
+      text: t`${fg(color[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(tokens.textSecondary)(sizeStr)}`,
+    };
+  });
+  return layoutStyledUnits(entries, width, 3);
 }
 
 /**
@@ -312,6 +308,8 @@ export function ProjectsView(props: ProjectsViewProps) {
 
   const byCost = props.byCost ?? [];
   const showLegend = !scanning && byCost.length > 0 && height >= 20;
+  const costColor = costColors(tokens);
+  const legendLines = costLegendLines(byCost, costColor, tokens, cardInner, iconMode, isNoColor);
 
   // Count idle projects and finished worktrees for the tied insight sentence.
   let idleProjectCount = 0;
@@ -332,7 +330,7 @@ export function ProjectsView(props: ProjectsViewProps) {
     usable >= 56;
 
   // Chrome budget: card rows (brand, headline, bar, optional legend, optional insight) + spacer + search + notice + footer.
-  const cardRows = 3 + (showLegend ? 1 : 0) + (showInsightRow ? 1 : 0);
+  const cardRows = 3 + (showLegend ? legendLines.length : 0) + (showInsightRow ? 1 : 0);
   const chrome = cardRows + 1 + (showSearch ? (advice ? 3 : 2) : 0) + 2;
   const room = Math.max(3, height - chrome);
 
@@ -364,7 +362,6 @@ export function ProjectsView(props: ProjectsViewProps) {
   const largest = Math.max(1, ...projectRows.map((project) => project.queueableBytes));
   const longestWhere = Math.max(0, ...projectRows.map((project) => cellWidth(project.parent)));
 
-  const costColor = costColors(tokens);
   const barSoft = mixHex(tokens.meterTrack, tokens.textMuted, ROW_BAR_SOFT);
   const barStrong = mixHex(tokens.meterTrack, tokens.textMuted, ROW_BAR_STRONG);
 
@@ -717,13 +714,11 @@ export function ProjectsView(props: ProjectsViewProps) {
         ) : (
           <text content="" />
         )}
-        {showLegend ? (
-          <text
-            content={costLegend(byCost, costColor, tokens, cardInner, iconMode, isNoColor)}
-            width={cardInner}
-            wrapMode="word"
-          />
-        ) : null}
+        {showLegend
+          ? legendLines.map((content, index) => (
+              <text key={index} content={content} width={cardInner} wrapMode="none" />
+            ))
+          : null}
         {showInsightRow ? <text content={insightLine} wrapMode="none" /> : null}
       </box>
       <text content="" />

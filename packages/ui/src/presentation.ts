@@ -511,6 +511,35 @@ export function concatStyled(...parts: Array<Pick<StyledText, "chunks">>): Style
 }
 
 /**
+ * Lay out indivisible styled units into lines. Terminal word wrapping is not
+ * enough for legend entries: it can strand a bullet at the end of one line and
+ * move its label to the next. Units wider than `width` still occupy their own
+ * line; callers size those entries compactly before reaching this helper.
+ */
+export function layoutStyledUnits(
+  units: readonly { text: Pick<StyledText, "chunks">; width: number }[],
+  width: number,
+  gapWidth = 3,
+): StyledText[] {
+  const lines: StyledText[] = [];
+  const gap = t`${" ".repeat(gapWidth)}`;
+  let line = t``;
+  let used = 0;
+  for (const unit of units) {
+    if (used > 0 && used + gapWidth + unit.width > width) {
+      lines.push(line);
+      line = t``;
+      used = 0;
+    }
+    const needsGap = used > 0;
+    line = concatStyled(line, needsGap ? gap : t``, unit.text);
+    used += (needsGap ? gapWidth : 0) + unit.width;
+  }
+  if (used > 0) lines.push(line);
+  return lines.length > 0 ? lines : [t``];
+}
+
+/**
  * Block-character progress meter, e.g. `████████░░░░`.
  * Fill uses the accent; track stays quiet.
  */

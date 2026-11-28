@@ -1,8 +1,8 @@
-import { bold, fg, t, type StyledText } from "@opentui/core";
+import { bold, fg, t } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { formatBytes } from "@kitsunekode/sweep-display";
 import { StackBar } from "./Meter.js";
-import { categoryGlyph, concatStyled, resolveIconMode, riskGlyph } from "./presentation.js";
+import { categoryGlyph, layoutStyledUnits, resolveIconMode, riskGlyph } from "./presentation.js";
 import type { ConfirmPreviewItem } from "./confirm-preview.js";
 import type { RebuildCost } from "./project-details.js";
 import { clipCells, padCells, cellWidth } from "./text-cells.js";
@@ -87,21 +87,11 @@ function costLegend(shares: readonly ConfirmCostShare[], tokens: ThemeTokens, wi
 
   // Rebuild explanations are trust copy. Wrap at whole category boundaries so a
   // line can never end with an orphan `(` or split `npm install` from its size.
-  const lines: StyledText[] = [];
-  let line: StyledText = t``;
-  let used = 0;
-  for (const entry of entries) {
-    const entryWidth = cellWidth(entry.plain);
-    const gap = used > 0 ? 3 : 0;
-    if (used > 0 && used + gap + entryWidth > width) {
-      lines.push(line);
-      line = t``;
-      used = 0;
-    }
-    line = concatStyled(line, used > 0 ? t`   ` : t``, entry.text);
-    used += (used > 0 ? 3 : 0) + entryWidth;
-  }
-  if (used > 0) lines.push(line);
+  const lines = layoutStyledUnits(
+    entries.map((entry) => ({ width: cellWidth(entry.plain), text: entry.text })),
+    width,
+    3,
+  );
 
   return (
     <>

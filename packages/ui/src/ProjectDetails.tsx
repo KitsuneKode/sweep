@@ -4,7 +4,7 @@ import { sanitizeTerminalText } from "@kitsunekode/sweep-protocol";
 import { bold, fg, type StyledText, t } from "@opentui/core";
 import { describeAge, isRecent } from "./age.js";
 import { StackBar } from "./Meter.js";
-import { categoryGlyph, concatStyled, resolveIconMode } from "./presentation.js";
+import { categoryGlyph, concatStyled, layoutStyledUnits, resolveIconMode } from "./presentation.js";
 import { projectFacts, type RebuildCost } from "./project-details.js";
 import { WORKTREE_STATE_DETAIL, type Project } from "./projects.js";
 import { compactBytesLabel } from "./sidebar.js";
@@ -93,19 +93,6 @@ export function ProjectDetails({
   const guardedPreview = guardedGroups.slice(0, 3);
   const hiddenGuarded = guardedGroups.length - guardedPreview.length;
 
-  // Boxed inner list needs 2 frame lines + 2 lines per kind (+1 divider between kinds).
-  // Safety copy is reserved by its wrapped height: it is never sacrificed to the list.
-  const fixed =
-    12 +
-    (worktreeRepo ? 1 : 0) +
-    (worktreeNote ? 1 : 0) +
-    (guardedSummary ? wrapLines(guardedSummary) : 0) +
-    (risk ? wrapLines(risk) : 0) +
-    guardedPreview.length +
-    (hiddenGuarded > 0 ? 1 : 0);
-  const fit = Math.max(1, Math.floor((height - fixed) / 3));
-  const groups = queueableGroups.slice(0, fit);
-
   const costOrder: RebuildCost[] = ["cache", "install", "build", "unknown"];
   const byCost = costOrder
     .map((cost) => ({
@@ -115,53 +102,57 @@ export function ProjectDetails({
         .reduce((sum, group) => sum + group.bytes, 0),
     }))
     .filter((entry) => entry.bytes > 0);
-  const hidden = queueableGroups.length - groups.length;
 
   // Rest on a kind and its share of the bar stays lit while others recede.
   const focusCost = queueableGroups.find((group) => group.name === focusName)?.rebuild.cost;
   const focused =
     focusCost === undefined ? -1 : byCost.findIndex((entry) => entry.cost === focusCost);
 
+  const legendEntries = (compact: boolean) =>
+    byCost.map((entry, index) => {
+      const label = entry.cost === "unknown" ? "custom" : entry.cost;
+      const glyph = categoryGlyph(entry.cost, iconMode, isNoColor);
+      const bytesText = compact ? compactBytesLabel(entry.bytes) : formatBytes(entry.bytes);
+      const part = `${label} ${bytesText}`;
+      const isLit = index === focused;
+      return {
+        width: cellWidth(glyph) + 1 + cellWidth(part),
+        text: concatStyled(
+          t`${fg(costColor[entry.cost])(glyph)} `,
+          isLit ? t`${bold(fg(tokens.text)(part))}` : t`${fg(tokens.textSecondary)(part)}`,
+        ),
+      };
+    });
+  const fullLegendEntries = legendEntries(false);
+  const fullNeeded =
+    fullLegendEntries.reduce((sum, entry) => sum + entry.width, 0) +
+    Math.max(0, fullLegendEntries.length - 1) * 2;
+  const detailLegendLines = layoutStyledUnits(
+    fullNeeded > inner ? legendEntries(true) : fullLegendEntries,
+    inner,
+    2,
+  );
+
+  // Boxed inner list needs 2 frame lines + 2 lines per kind (+1 divider between kinds).
+  // Safety copy is reserved by its wrapped height: it is never sacrificed to the list.
+  const fixed =
+    12 +
+    (detailLegendLines.length - 1) +
+    (worktreeRepo ? 1 : 0) +
+    (worktreeNote ? 1 : 0) +
+    (guardedSummary ? wrapLines(guardedSummary) : 0) +
+    (risk ? wrapLines(risk) : 0) +
+    guardedPreview.length +
+    (hiddenGuarded > 0 ? 1 : 0);
+  const fit = Math.max(1, Math.floor((height - fixed) / 3));
+  const groups = queueableGroups.slice(0, fit);
+  const hidden = queueableGroups.length - groups.length;
+
   const boxW = inner;
   const boxInner = Math.max(8, boxW - 4);
   const boxTitle = ` ${formatBytes(project.queueableBytes)} reclaimable `;
   const boxTitleClipped = clipCells(boxTitle, Math.max(4, boxW - 4));
   const boxTopTail = Math.max(1, boxW - 3 - cellWidth(boxTitleClipped));
-
-  const renderDetailsLegend = (): StyledText => {
-    const build = (compact: boolean): StyledText => {
-      let out = t``;
-      let used = 0;
-      byCost.forEach((entry, index) => {
-        const label = entry.cost === "unknown" ? "custom" : entry.cost;
-        const glyph = categoryGlyph(entry.cost, iconMode, isNoColor);
-        const bytesText = compact ? compactBytesLabel(entry.bytes) : formatBytes(entry.bytes);
-        const part = `${label} ${bytesText}`;
-        const gap = used > 0 ? 2 : 0;
-        const step = gap + cellWidth(glyph) + 1 + cellWidth(part);
-
-        const isLit = index === focused;
-        out = concatStyled(
-          out,
-          t`${gap > 0 ? "  " : ""}${fg(costColor[entry.cost])(glyph)} `,
-          isLit ? t`${bold(fg(tokens.text)(part))}` : t`${fg(tokens.textSecondary)(part)}`,
-        );
-        used += step;
-      });
-      return out;
-    };
-    const fullNeeded = byCost.reduce(
-      (sum, entry, i) =>
-        sum +
-        (i > 0 ? 2 : 0) +
-        2 +
-        cellWidth(
-          `${entry.cost === "unknown" ? "custom" : entry.cost} ${formatBytes(entry.bytes)}`,
-        ),
-      0,
-    );
-    return build(fullNeeded > inner);
-  };
 
   return (
     <Margin tokens={tokens} width={width} height={height}>
@@ -216,7 +207,9 @@ export function ProjectDetails({
         isNoColor={isNoColor}
         variant="dots"
       />
-      <text content={renderDetailsLegend()} width={inner} wrapMode="word" />
+      {detailLegendLines.map((content, index) => (
+        <text key={index} content={content} width={inner} wrapMode="none" />
+      ))}
       <text content="" />
       {/* Boxed inner artifact list (Direction C+ concentric card style) */}
       <text
