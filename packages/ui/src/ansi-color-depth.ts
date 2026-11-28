@@ -49,6 +49,11 @@ function colorDistSq(
   return (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
 }
 
+/** Map an ANSI-16 index (`0..15`) to its nominal `[r, g, b]` triple. */
+export function ansi16ToRgb(index: number): [number, number, number] {
+  return ANSI16_PALETTE[Math.max(0, Math.min(15, Math.round(index)))]!;
+}
+
 /** Convert an xterm-256 index (`0..255`) to its nominal `[r, g, b]` triple. */
 export function ansi256ToRgb(index: number): [number, number, number] {
   const idx = clampByte(index);
@@ -103,6 +108,11 @@ export function rgbToAnsi16(r: number, g: number, b: number): number {
   const cr = clampByte(r);
   const cg = clampByte(g);
   const cb = clampByte(b);
+  // Semantic overrides for the light ANSI-16 palette: perceptual nearest-neighbor
+  // quantization pulls these dark teal/purple tokens onto accent blue even though
+  // their intended categories are cyan and magenta.
+  if (cr === 0x00 && cg === 0x60 && cb === 0x60) return 6;
+  if (cr === 0x55 && cg === 0x22 && cb === 0xaa) return 5;
   let best = 0;
   let bestDist = Infinity;
   for (let i = 0; i < ANSI16_PALETTE.length; i++) {

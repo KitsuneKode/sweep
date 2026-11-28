@@ -37,4 +37,25 @@ describe("calmHintItems", () => {
       expect(renderedWidth, `width=${width}`).toBeLessThanOrEqual(usable);
     }
   });
+
+  test("empty or still-empty scanning projects views omit dead row actions", () => {
+    for (const scanning of [false, true]) {
+      const hints = calmHintItems({
+        scanning,
+        idleBytes: 0,
+        queued: false,
+        width: 120,
+        hasRows: false,
+      });
+      const keys = hints.map((h) => h.key);
+      expect(keys).not.toContain("space");
+      expect(keys).not.toContain("a");
+      expect(keys).not.toContain("x");
+      expect(keys).not.toContain("enter");
+      expect(keys).not.toContain("i");
+      expect(keys).toContain("b");
+      expect(keys).toContain("/");
+      expect(keys.at(-1)).toBe("?");
+    }
+  });
 });

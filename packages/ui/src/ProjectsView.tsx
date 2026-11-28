@@ -15,6 +15,7 @@ import {
   categoryGlyph,
   concatStyled,
   keycap,
+  layoutStyledUnits,
   primaryKeycap,
   QUEUE_GLYPH,
   queueState,
@@ -23,7 +24,14 @@ import {
 } from "./presentation.js";
 import { SECTION_TITLE, diskGainedText, type Project, type ProjectRow } from "./projects.js";
 import { cellWidth, clipCells, clipStart, clipWords } from "./text-cells.js";
-import { costColors, mixHex, ROW_BAR_SOFT, ROW_BAR_STRONG, type ThemeTokens } from "./theme.js";
+import {
+  costColors,
+  detectColorDepth,
+  mixHex,
+  ROW_BAR_SOFT,
+  ROW_BAR_STRONG,
+  type ThemeTokens,
+} from "./theme.js";
 
 export interface ProjectsViewProps {
   tokens: ThemeTokens;
@@ -130,30 +138,24 @@ function heroSegments(
 }
 
 /** "● cache 2.1 GiB   ● install 38.6 GiB": whole entries only, 1-cell category icons. */
-function costLegend(
+function costLegendLines(
   byCost: readonly CostShare[],
   color: Record<RebuildCost, string>,
   tokens: ThemeTokens,
   width: number,
   iconMode: IconMode,
   isNoColor: boolean,
-): StyledText {
-  let out = t``;
-  let used = 0;
-  for (const share of byCost) {
+): StyledText[] {
+  const entries = byCost.map((share) => {
     const label = share.cost === "unknown" ? "custom" : share.cost;
     const sizeStr = formatBytes(share.bytes);
     const glyph = categoryGlyph(share.cost, iconMode, isNoColor);
-    const text = `${label} ${sizeStr}`;
-    const cost = (used > 0 ? 3 : 0) + cellWidth(glyph) + 1 + cellWidth(text);
-    if (used + cost > width) break;
-    out = concatStyled(
-      out,
-      t`${used > 0 ? "   " : ""}${fg(color[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(tokens.textSecondary)(sizeStr)}`,
-    );
-    used += cost;
-  }
-  return out;
+    return {
+      width: cellWidth(glyph) + 1 + cellWidth(label) + 1 + cellWidth(sizeStr),
+      text: t`${fg(color[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(tokens.textSecondary)(sizeStr)}`,
+    };
+  });
+  return layoutStyledUnits(entries, width, 3);
 }
 
 /**
@@ -241,7 +243,14 @@ function styledWidth(text: StyledText): number {
 function plural(count: number, word: string): string {
   return `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
 }
-function riskLabel(project: Project): string {
+function riskLabel(project: Project, compact = false): string {
+  if (compact) {
+    return project.dangerous > 0
+      ? `✗${project.dangerous}`
+      : project.caution > 0
+        ? `!${project.caution}`
+        : "";
+  }
   return project.dangerous > 0
     ? `✗ ${project.dangerous} dangerous`
     : project.caution > 0
@@ -255,7 +264,7 @@ function kindSummary(project: Project, width: number): string {
     const text = `${project.kinds.slice(0, count).join(" · ")}${rest > 0 ? ` +${rest}` : ""}`;
     if (cellWidth(text) <= width) return text;
   }
-  return width >= 6 ? clipCells(project.kinds[0] ?? "", width) : "";
+  return "";
 }
 
 /**
@@ -287,7 +296,9 @@ export function ProjectsView(props: ProjectsViewProps) {
   );
   // Storage Card spans full usable width above the list + details columns.
   const useCardSurface = height >= 20 && usable >= 56;
-  const cardBg = useCardSurface ? tokens.surface : tokens.bg;
+  const lightAnsi16 =
+    detectColorDepth() === "16" && tokens.text === "#000000" && tokens.accent === "#0044cc";
+  const cardBg = lightAnsi16 ? "transparent" : useCardSurface ? tokens.surface : tokens.bg;
   const cardInner = Math.max(20, usable - (useCardSurface ? 2 : 0));
 
   const focusRow = rows[cursor];
@@ -297,6 +308,8 @@ export function ProjectsView(props: ProjectsViewProps) {
 
   const byCost = props.byCost ?? [];
   const showLegend = !scanning && byCost.length > 0 && height >= 20;
+  const costColor = costColors(tokens);
+  const legendLines = costLegendLines(byCost, costColor, tokens, cardInner, iconMode, isNoColor);
 
   // Count idle projects and finished worktrees for the tied insight sentence.
   let idleProjectCount = 0;
@@ -312,11 +325,12 @@ export function ProjectsView(props: ProjectsViewProps) {
     props.selectedCount === 0 &&
     !props.receipt &&
     props.idleBytes > 0 &&
+    rows.length > 0 &&
     height >= 22 &&
     usable >= 56;
 
   // Chrome budget: card rows (brand, headline, bar, optional legend, optional insight) + spacer + search + notice + footer.
-  const cardRows = 3 + (showLegend ? 1 : 0) + (showInsightRow ? 1 : 0);
+  const cardRows = 3 + (showLegend ? legendLines.length : 0) + (showInsightRow ? 1 : 0);
   const chrome = cardRows + 1 + (showSearch ? (advice ? 3 : 2) : 0) + 2;
   const room = Math.max(3, height - chrome);
 
@@ -338,25 +352,16 @@ export function ProjectsView(props: ProjectsViewProps) {
   // Show size bars when the list has comfortable room beside metadata.
   const barW = listInner >= 84 ? BAR_W : 0;
   const barGap = barW > 0 ? barW + 2 : 0;
+  const nameCap = listInner >= 96 ? 40 : listInner >= 84 ? 32 : 26;
   const nameW = Math.min(
-    26,
+    nameCap,
     longestName,
     Math.max(10, listInner - LEAD - SIZE_W - barGap - IDLE_W - 6),
   );
   const detailW = Math.max(0, listInner - LEAD - nameW - 2 - SIZE_W - 2 - barGap - IDLE_W - 3);
   const largest = Math.max(1, ...projectRows.map((project) => project.queueableBytes));
-  const riskColW = Math.max(
-    0,
-    ...projectRows.map((project) => {
-      const label = riskLabel(project);
-      return label ? cellWidth(label) + 2 : 0;
-    }),
-  );
   const longestWhere = Math.max(0, ...projectRows.map((project) => cellWidth(project.parent)));
-  const restW = Math.max(0, detailW - riskColW);
-  const whereW = restW >= 30 ? Math.min(longestWhere, Math.floor(restW * 0.55)) : 0;
 
-  const costColor = costColors(tokens);
   const barSoft = mixHex(tokens.meterTrack, tokens.textMuted, ROW_BAR_SOFT);
   const barStrong = mixHex(tokens.meterTrack, tokens.textMuted, ROW_BAR_STRONG);
 
@@ -402,6 +407,7 @@ export function ProjectsView(props: ProjectsViewProps) {
     props.uniqueReclaimableBytes !== undefined &&
     props.uniqueReclaimableBytes < props.reclaimableBytes;
   const partialQualifier = uniquePartial ? " (shared hardlinks not fully counted)" : "";
+  const visibleProjectCount = rows.filter((row) => row.kind === "project").length;
   const answer =
     props.selectedCount > 0
       ? selectedHasShared
@@ -424,7 +430,7 @@ export function ProjectsView(props: ProjectsViewProps) {
               tokens.textSecondary,
             )(
               scanning ? " so far" : " you can reclaim",
-            )}${fg(tokens.textMuted)(`${partialQualifier}  ·  ${plural(props.projectCount, "project")}`)}`
+            )}${fg(tokens.textMuted)(`${partialQualifier}  ·  ${plural(props.projectCount, "project")}${filter && visibleProjectCount !== props.projectCount ? `  ·  ${plural(visibleProjectCount, "matching project")}` : ""}`)}`
         : t`${fg(tokens.textMuted)("Looking for build output…")}`;
 
   const reviewActionChip =
@@ -544,24 +550,39 @@ export function ProjectsView(props: ProjectsViewProps) {
       const recent =
         !unknownIdle && p.activeMs !== undefined && now - p.activeMs < RECENT_WINDOW_MS;
       const idleColor = unknownIdle ? tokens.textDim : recent ? tokens.info : tokens.textMuted;
-      const risk = riskLabel(p);
+      const risk = riskLabel(p, detailW < 40);
+      // Risk is row-local metadata, not a global column: one dangerous project
+      // must not shrink every quiet project's where/kind text to a fragment.
+      const riskW = risk ? cellWidth(risk) + 2 : 0;
+      const rowRestW = Math.max(0, detailW - riskW);
+      const rowWhereW = rowRestW >= 30 ? Math.min(longestWhere, Math.floor(rowRestW * 0.55)) : 0;
       const where = p.parent ? sanitizeTerminalText(p.parent) : "";
       const clipWhere = (maxW: number) =>
         p.worktreeOf !== undefined ? clipCells(where, maxW, true) : clipStart(where, maxW);
       const detail = (() => {
-        if (restW <= 0) return "";
-        if (!where) return kindSummary(p, restW);
+        if (rowRestW <= 0) return "";
+        if (!where) return kindSummary(p, rowRestW);
         if (p.worktreeOf !== undefined) {
-          const wtLabel = clipWhere(restW);
-          const kindRoom = restW - cellWidth(wtLabel) - 2;
+          const stateless = where.replace(/ · (branch missing|merged|worktree)$/, "");
+          const state = where.match(/ · (branch missing|merged|worktree)$/)?.[1];
+          const wtLabel = [
+            where,
+            state ? `${stateless} · ${state}` : stateless,
+            state ?? stateless,
+            stateless,
+          ].find((label) => cellWidth(label) <= rowRestW);
+          if (!wtLabel) return "";
+          const kindRoom = rowRestW - cellWidth(wtLabel) - 2;
           const kinds = kindRoom >= 8 ? kindSummary(p, kindRoom) : "";
           return kinds ? `${wtLabel}  ${kinds}` : wtLabel;
         }
-        if (whereW >= 8 && restW > whereW + 8) {
-          const kinds = kindSummary(p, restW - whereW - 2);
-          return kinds ? `${padCells(clipWhere(whereW), whereW)}  ${kinds}` : clipWhere(restW);
+        if (rowWhereW >= 8 && rowRestW > rowWhereW + 8) {
+          const kinds = kindSummary(p, rowRestW - rowWhereW - 2);
+          return kinds
+            ? `${padCells(clipWhere(rowWhereW), rowWhereW)}  ${kinds}`
+            : clipWhere(rowRestW);
         }
-        return kindSummary(p, restW) || clipWhere(restW);
+        return kindSummary(p, rowRestW) || clipWhere(rowRestW);
       })();
       return {
         lead: t`${pointer} ${mark}  ${name}  ${fg(sizeColor)(size)}  `,
@@ -575,7 +596,7 @@ export function ProjectsView(props: ProjectsViewProps) {
           : {}),
         tail: t`${barW > 0 ? "  " : ""}${fg(idleColor)(idle)}   ${fg(
           p.dangerous > 0 ? tokens.danger : tokens.warning,
-        )(padCells(risk, riskColW))}${fg(tokens.textDim)(detail)}`,
+        )(padCells(risk, riskW))}${fg(tokens.textDim)(detail)}`,
       };
     }
 
@@ -693,12 +714,11 @@ export function ProjectsView(props: ProjectsViewProps) {
         ) : (
           <text content="" />
         )}
-        {showLegend ? (
-          <text
-            content={costLegend(byCost, costColor, tokens, cardInner, iconMode, isNoColor)}
-            wrapMode="none"
-          />
-        ) : null}
+        {showLegend
+          ? legendLines.map((content, index) => (
+              <text key={index} content={content} width={cardInner} wrapMode="none" />
+            ))
+          : null}
         {showInsightRow ? <text content={insightLine} wrapMode="none" /> : null}
       </box>
       <text content="" />
@@ -745,7 +765,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 scanning
                   ? "Nothing yet. Projects appear here as they are found."
                   : filter
-                    ? "No project matches. Esc clears the search."
+                    ? `No projects match "${sanitizeTerminalText(filter)}". esc clears the search.`
                     : props.narrowing
                       ? `Nothing here for ${props.narrowing}. Esc clears it.`
                       : "Nothing to clean here. dist, out and coverage are opt-in: b, then p adds them.",
@@ -800,7 +820,7 @@ export function ProjectsView(props: ProjectsViewProps) {
           </>
         ) : null}
       </box>
-      <text content={props.notice ?? ""} wrapMode="none" />
+      <text content={props.notice ?? ""} width={usable} wrapMode="word" />
       <box height={1} flexShrink={0} flexDirection="row">
         {footer}
       </box>

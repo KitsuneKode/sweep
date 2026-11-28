@@ -7,6 +7,7 @@ import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { gitBranch } from "./project-details.js";
 import { ProjectDetails } from "./ProjectDetails.js";
+import { categoryGlyph, resolveIconMode } from "./presentation.js";
 import { buildProjectRows, buildProjects } from "./projects.js";
 import { ProjectsView } from "./ProjectsView.js";
 import { darkTheme } from "./theme.js";
@@ -242,6 +243,187 @@ describe("ProjectDetails terminal sanitization", () => {
     }
   });
 
+  for (const width of [60, 80, 100, 120, 200]) {
+    test(`safety text wraps in full and guarded artifacts stay outside reclaimable at ${width} cols`, async () => {
+      const now = Date.now();
+      const projectRoot = join(root, "legacy-billing-engine");
+      mkdirSync(projectRoot, { recursive: true });
+      const candidates = [
+        {
+          id: "safe",
+          path: join(projectRoot, "node_modules"),
+          name: "node_modules",
+          kind: "node_modules",
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 1024,
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        } as ScanCandidate,
+        {
+          id: "danger",
+          path: join(projectRoot, "custom_out"),
+          name: "custom_out",
+          kind: "custom",
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 2048,
+          bytesKnown: true,
+          riskTier: "dangerous",
+          reasons: ["custom-pattern"],
+          selectedByDefault: false,
+          projectRoot,
+          projectActiveMs: now,
+        } as ScanCandidate,
+      ];
+      const [project] = buildProjects(candidates, new Set(), root, now);
+      expect(project!.queueableBytes).toBe(1024);
+      expect(project!.guardedBytes).toBe(2048);
+
+      let setup!: Awaited<ReturnType<typeof testRender>>;
+      await act(async () => {
+        setup = await testRender(
+          <ProjectDetails
+            project={project!}
+            selectedIds={new Set()}
+            tokens={darkTheme}
+            width={width}
+            height={34}
+            now={now}
+          />,
+          { width, height: 34 },
+        );
+      });
+      try {
+        await setup.renderOnce();
+        const frame = setup.captureCharFrame();
+        const normalized = frame.replace(/[\t ]+/g, " ").replace(/\n+/g, " ");
+        expect(normalized).toContain("✗ 1 dangerous, never queued by a project");
+        expect(normalized).toContain("+2.0 KiB guarded (excluded)");
+        expect(normalized).toContain("✗ custom_out 2.0 KiB");
+        expect(frame).toContain("1.0 KiB reclaimable");
+        expect(frame).not.toContain("2.0 KiB reclaimable");
+      } finally {
+        await act(async () => {
+          setup.renderer.destroy();
+        });
+      }
+    });
+  }
+
+  test("details legend wraps whole cost entries without stranding a category glyph", async () => {
+    const now = Date.now();
+    const projectRoot = join(root, "legacy-billing-engine");
+    mkdirSync(projectRoot, { recursive: true });
+    const candidates = [
+      [".turbo", 176 * 1024],
+      ["node_modules", 781 * 1024],
+      ["target", 635 * 1024],
+    ].map(
+      ([kind, bytes], index) =>
+        ({
+          id: `c${index}`,
+          path: join(projectRoot, String(kind)),
+          name: String(kind),
+          kind: String(kind),
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: Number(bytes),
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        }) as ScanCandidate,
+    );
+    const [project] = buildProjects(candidates, new Set(), root, now);
+
+    let setup!: Awaited<ReturnType<typeof testRender>>;
+    await act(async () => {
+      setup = await testRender(
+        <ProjectDetails
+          project={project!}
+          selectedIds={new Set()}
+          tokens={darkTheme}
+          width={44}
+          height={34}
+          now={now}
+        />,
+        { width: 44, height: 34 },
+      );
+    });
+    try {
+      await setup.renderOnce();
+      const lines = setup.captureCharFrame().split("\n");
+      const glyphs = (["cache", "install", "build"] as const).map((cost) =>
+        categoryGlyph(cost, resolveIconMode(), false),
+      );
+      expect(lines.some((line) => glyphs.some((glyph) => line.trimEnd().endsWith(glyph)))).toBe(
+        false,
+      );
+      const buildLine = lines.find((line) => line.includes("build 635 KiB"));
+      expect(buildLine).toBeDefined();
+      expect(buildLine!.trimStart().startsWith("build 635 KiB")).toBe(false);
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
+  test("zero queued projects read as none of their kinds", async () => {
+    const now = Date.parse("2026-11-27T12:00:00Z");
+    const projectRoot = join(root, "web-app");
+    const candidates = ["node_modules", ".next", "dist", "coverage"].map(
+      (kind, index) =>
+        ({
+          id: `c${index}`,
+          path: join(projectRoot, kind),
+          name: kind,
+          kind,
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 128,
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        }) as ScanCandidate,
+    );
+    const [project] = buildProjects(candidates, new Set(), root, now);
+    let setup!: Awaited<ReturnType<typeof testRender>>;
+    await act(async () => {
+      setup = await testRender(
+        <ProjectDetails
+          project={project!}
+          selectedIds={new Set()}
+          tokens={darkTheme}
+          width={44}
+          height={24}
+          now={now}
+        />,
+        { width: 44, height: 24 },
+      );
+    });
+    try {
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("none of 4 kinds");
+      expect(frame).not.toContain("nothing of 4");
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
   test("ProjectsView keeps repo name and short branch-missing token visible at 80, 100, and 120 columns", async () => {
     const now = Date.parse("2026-11-27T12:00:00Z");
     const day = 86_400_000;
@@ -322,6 +504,7 @@ describe("ProjectDetails terminal sanitization", () => {
         expect(frame).toContain("app · merged");
         expect(frame).toContain("app · branch missing");
         expect(frame).not.toContain("…missing");
+        expect(frame).not.toContain("branch gone");
       } finally {
         await act(async () => {
           setup.renderer.destroy();

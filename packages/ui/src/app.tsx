@@ -72,7 +72,7 @@ import {
   type FooterContext,
 } from "./presentation.js";
 import { rebuildCostShares } from "./project-details.js";
-import type { Project } from "./projects.js";
+import { buildProjects, type Project } from "./projects.js";
 import { captureReviewedApply } from "./reviewed-apply.js";
 import { buildDisplayRows } from "./rows.js";
 import { noteCtrlCHandled, registerUiApplyCancellation } from "./runtime.js";
@@ -822,6 +822,15 @@ export function SweepApp({
     [state.candidates],
   );
   const idleSafeBytes = idleSafe.reduce((sum, candidate) => sum + candidate.estimatedBytes, 0);
+  const scanProjects = useMemo(
+    () => buildProjects(state.candidates, new Set(), state.targetDir, Date.now()),
+    [state.candidates, state.targetDir],
+  );
+  const scanReclaimableBytes = scanProjects.reduce(
+    (sum, project) => sum + project.queueableBytes,
+    0,
+  );
+  const scanGuardedBytes = scanProjects.reduce((sum, project) => sum + project.guardedBytes, 0);
 
   const {
     view,
@@ -1675,7 +1684,7 @@ export function SweepApp({
             now={Date.now()}
             scanning={state.scanning}
             sizedLabel={`scanning  ${state.scanSizedCount.toLocaleString()} of ${state.candidates.length.toLocaleString()} sized`}
-            reclaimableBytes={projects.reduce((sum, project) => sum + project.queueableBytes, 0)}
+            reclaimableBytes={scanReclaimableBytes}
             uniqueReclaimableBytes={(() => {
               const allQueueable = projects.flatMap((p) =>
                 p.artifacts.filter((c) => c.riskTier === "safe" || c.riskTier === "caution"),
@@ -1689,12 +1698,12 @@ export function SweepApp({
               return Math.min(apparent, sum);
             })()}
             uniqueBytesPartial={state.uniqueBytesPartial}
-            guardedBytes={projects.reduce((sum, project) => sum + project.guardedBytes, 0)}
+            guardedBytes={scanGuardedBytes}
             byCost={byCost}
             reclaimablePartial={projects.some((project) => project.reclaimablePartial)}
             guardedPartial={projects.some((project) => project.guardedPartial)}
             incomplete={state.scanIncomplete}
-            projectCount={projects.length}
+            projectCount={scanProjects.length}
             idleBytes={idleSafeBytes}
             selectedBytes={summary.selectedBytes}
             uniqueSelectedBytes={(() => {
@@ -1745,6 +1754,7 @@ export function SweepApp({
                         idleBytes: idleSafeBytes,
                         queued: summary.selectedCount > 0,
                         width: dimensions.width,
+                        hasRows: projectRows.length > 0,
                       })
                     : footerHints
                 }

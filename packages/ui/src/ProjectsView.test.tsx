@@ -4,7 +4,7 @@ import { testRender } from "@opentui/react/test-utils";
 import { act } from "react";
 import { buildProjectRows, buildProjects } from "./projects.js";
 import { ProjectsView } from "./ProjectsView.js";
-import { categoryGlyph, type CategoryIconId } from "./presentation.js";
+import { categoryGlyph, resolveIconMode, type CategoryIconId } from "./presentation.js";
 import { cellWidth } from "./text-cells.js";
 import { darkTheme } from "./theme.js";
 
@@ -145,6 +145,55 @@ describe("ProjectsView search box", () => {
     expect(frame).not.toContain("about 2.0 MiB freed");
     expect(frame).toContain("20.0 MiB you can reclaim");
     expect(frame).toContain("shared hardlinks not fully counted");
+  });
+  test("header legend wraps whole cost entries without stranding a category glyph", async () => {
+    const view = await testRender(
+      <ProjectsView
+        tokens={darkTheme}
+        width={64}
+        height={24}
+        target="/tmp/projects"
+        rows={[]}
+        cursor={0}
+        now={Date.now()}
+        scanning={false}
+        sizedLabel=""
+        reclaimableBytes={2.7 * 1024 * 1024}
+        idleBytes={0}
+        projectCount={0}
+        selectedBytes={0}
+        selectedCount={0}
+        selectedIds={new Set<string>()}
+        diskFree={null}
+        filter=""
+        searchFocused={false}
+        byCost={[
+          { cost: "cache", bytes: Math.round(366.2 * 1024), queuedBytes: 0 },
+          { cost: "install", bytes: Math.round(1.4 * 1024 * 1024), queuedBytes: 0 },
+          { cost: "build", bytes: Math.round(1020.5 * 1024), queuedBytes: 0 },
+        ]}
+        footer={<text content="footer" />}
+        onFilterInput={() => {}}
+        onFilterSubmit={() => {}}
+        onRowPress={() => {}}
+        onCursorDelta={() => {}}
+      />,
+      { width: 64, height: 24 },
+    );
+    teardown = view.renderer.destroy.bind(view.renderer);
+    await act(async () => {
+      await view.renderOnce();
+    });
+    const lines = view.captureCharFrame().split("\n");
+    const glyphs = (["cache", "install", "build"] as const).map((cost) =>
+      categoryGlyph(cost, resolveIconMode(), false),
+    );
+    expect(lines.some((line) => glyphs.some((glyph) => line.trimEnd().endsWith(glyph)))).toBe(
+      false,
+    );
+    const buildLine = lines.find((line) => line.includes("build 1020.5 KiB"));
+    expect(buildLine).toBeDefined();
+    expect(buildLine!.trimStart().startsWith("build 1020.5 KiB")).toBe(false);
   });
 });
 

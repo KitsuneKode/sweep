@@ -80,9 +80,11 @@ export function calmHintItems(context: {
   idleBytes: number;
   queued: boolean;
   width: number;
+  hasRows?: boolean;
 }): FooterHint[] {
+  const hasRows = context.hasRows ?? true;
   const parts: FooterHint[] = [
-    { key: "space", label: "queue", press: { name: "space" } },
+    ...(hasRows ? [{ key: "space", label: "queue", press: { name: "space" } }] : []),
     // With a queue, reviewing it is the next step and clearing it the way
     // back: neither falls off the end. Without one, `a` queues everything
     // removable at once (never dangerous items).
@@ -91,13 +93,19 @@ export function calmHintItems(context: {
           { key: "c", label: "review", press: { name: "c" }, next: true },
           { key: "u", label: "clear", press: { name: "u" } },
         ]
-      : [{ key: "a", label: "queue all", press: { name: "a" } }]),
-    { key: "x", label: "remove", press: { name: "x" } },
-    { key: "enter", label: "open", press: { name: "return" } },
+      : hasRows
+        ? [{ key: "a", label: "queue all", press: { name: "a" } }]
+        : []),
+    ...(hasRows
+      ? [
+          { key: "x", label: "remove", press: { name: "x" } },
+          { key: "enter", label: "open", press: { name: "return" } },
+        ]
+      : []),
     { key: "b", label: "full view", press: { name: "b" } },
     { key: "/", label: "search", press: { name: "/" } },
   ];
-  if (!context.scanning && context.idleBytes > 0)
+  if (hasRows && !context.scanning && context.idleBytes > 0)
     parts.push({
       key: "i",
       label: `idle ${formatBytes(context.idleBytes)}`,

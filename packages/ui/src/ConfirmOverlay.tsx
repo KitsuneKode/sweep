@@ -2,10 +2,10 @@ import { bold, fg, t } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { formatBytes } from "@kitsunekode/sweep-display";
 import { StackBar } from "./Meter.js";
-import { categoryGlyph, concatStyled, resolveIconMode, riskGlyph } from "./presentation.js";
+import { categoryGlyph, layoutStyledUnits, resolveIconMode, riskGlyph } from "./presentation.js";
 import type { ConfirmPreviewItem } from "./confirm-preview.js";
 import type { RebuildCost } from "./project-details.js";
-import { clipCells, clipWords, padCells, cellWidth } from "./text-cells.js";
+import { clipCells, padCells, cellWidth } from "./text-cells.js";
 import { costColors, riskColor, type ThemeTokens } from "./theme.js";
 import { Modal, ModalFooter } from "./widgets.js";
 
@@ -74,20 +74,32 @@ function costLegend(shares: readonly ConfirmCostShare[], tokens: ThemeTokens, wi
   const colors = costColors(tokens);
   const iconMode = resolveIconMode();
   const isNoColor = Boolean(process.env.NO_COLOR);
-  let out = t``;
-  shares.forEach((share, index) => {
+  const entries = shares.map((share) => {
     const label = share.cost === "unknown" ? "custom" : share.cost;
     const glyph = categoryGlyph(share.cost, iconMode, isNoColor);
-    const part = t`${index > 0 ? "   " : ""}${fg(colors[share.cost])(glyph)} ${fg(tokens.text)(
-      label,
-    )} ${fg(tokens.textSecondary)(formatBytes(share.bytes))}${fg(tokens.textDim)(
-      ` (${share.how})`,
-    )}`;
-    out = concatStyled(out, part);
+    const bytes = formatBytes(share.bytes);
+    const plain = `${glyph} ${label} ${bytes} (${share.how})`;
+    const text = t`${fg(colors[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(
+      tokens.textSecondary,
+    )(bytes)}${fg(tokens.textDim)(` (${share.how})`)}`;
+    return { plain, text };
   });
-  // The rebuild explanation is trust copy: wrap whole words rather than letting
-  // the terminal slice the middle of `npm install` or a size.
-  return <text content={out} wrapMode="word" width={Math.max(1, width)} />;
+
+  // Rebuild explanations are trust copy. Wrap at whole category boundaries so a
+  // line can never end with an orphan `(` or split `npm install` from its size.
+  const lines = layoutStyledUnits(
+    entries.map((entry) => ({ width: cellWidth(entry.plain), text: entry.text })),
+    width,
+    3,
+  );
+
+  return (
+    <>
+      {lines.map((content, index) => (
+        <text key={index} content={content} wrapMode="none" width={Math.max(1, width)} />
+      ))}
+    </>
+  );
 }
 
 function SampleRow({
@@ -288,7 +300,7 @@ export function ConfirmOverlay({
                 label: dryRun ? "Preview" : trash ? "Move to trash" : "Delete",
                 primary: true,
                 tone: !trash && !dryRun ? "danger" : "accent",
-                disabled: !canConfirm,
+                disabled: !canConfirm || overLimit,
                 onPress: onConfirm,
               },
               { key: "n / esc", label: "Cancel", onPress: onCancel },
@@ -306,6 +318,7 @@ export function ConfirmOverlay({
                     {
                       key: "f",
                       label: sizeLimitOverridden ? "Restore ceiling" : "Override ceiling",
+                      primary: overLimit && !sizeLimitOverridden,
                       disabled: !canConfirm,
                       onPress: onOverrideSizeLimit,
                     },
@@ -316,12 +329,7 @@ export function ConfirmOverlay({
         </>
       }
     >
-      <text
-        width={contentWidth}
-        fg={tokens.textMuted}
-        content={clipWords(header, contentWidth)}
-        wrapMode="word"
-      />
+      <text width={contentWidth} fg={tokens.textMuted} content={header} wrapMode="word" />
       {outsideViewCount > 0 ? (
         <text
           fg={tokens.info}
@@ -358,7 +366,7 @@ export function ConfirmOverlay({
       ))}
       {hidden > 0 ? (
         <text
-          content={t`${fg(tokens.textDim)(`  + ${hidden} more item${hidden === 1 ? "" : "s"} · ${approx}${formatBytes(hiddenBytes)}`)}`}
+          content={t`${fg(tokens.textDim)(`  + ${hidden} more item${hidden === 1 ? "" : "s"} · ${approx}${formatBytes(hiddenBytes)}${screenWidth < 80 ? " · PgUp/Dn inspects" : ""}`)}`}
           wrapMode="none"
         />
       ) : null}

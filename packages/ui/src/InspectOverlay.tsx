@@ -51,8 +51,8 @@ export function InspectOverlay({
   const sizeGap = Math.max(1, cardInner - headerLeftWidth - cellWidth(size));
 
   const field = (label: string, value: string | StyledText) => (
-    <box flexDirection={compact ? "column" : "row"} width="100%" flexShrink={0}>
-      <text content={t`${fg(tokens.textDim)(label.padEnd(12))} `} wrapMode="none" />
+    <box flexDirection={compact ? "column" : "row"} width="100%" flexShrink={0} gap={1}>
+      <text content={t`${fg(tokens.textDim)(label.padEnd(12))}`} wrapMode="none" />
       {typeof value === "string" ? (
         <text
           content={t`${fg(tokens.text)(value)}`}
@@ -85,7 +85,7 @@ export function InspectOverlay({
             },
             {
               key: "x",
-              label: width < 44 ? "remove" : "remove now",
+              label: width < 44 ? "remove…" : "review removal",
               tone: "danger",
               disabled: blocked,
               onPress: onReview,

@@ -307,24 +307,22 @@ export function buildArtifactRow(
   // Queue and risk have independent shapes, even on a focused or monochrome row.
   const markShape = blocked ? BLOCKED_MARK : selected ? SELECTED_MARK : UNSELECTED_MARK;
   // The ring says queued or not; the risk glyph beside it says how risky.
-  // Only dangerous rings keep their colour - rare enough that it should shout.
+  // Unqueued rings stay neutral even on dangerous rows.
   const markColor = isCurrent
     ? tokens.selectionText
     : blocked
       ? tokens.blocked
       : selected
         ? tokens.accent
-        : candidate.riskTier === "dangerous"
-          ? colors.dangerous
-          : tokens.textDim;
+        : tokens.textDim;
   const mark = fg(markColor)(markShape);
   // Safe is the common case; its mark recedes so caution and danger stand out.
   const risk = fg(
-    isCurrent
-      ? tokens.selectionText
-      : candidate.riskTier === "safe"
-        ? tokens.textDim
-        : colors[candidate.riskTier],
+    candidate.riskTier === "safe"
+      ? isCurrent
+        ? tokens.selectionText
+        : tokens.textDim
+      : colors[candidate.riskTier],
   )(riskGlyph[candidate.riskTier]);
   // The rebuild-cost hue is the same category language Projects View teaches:
   // teal cache, violet install, amber build, rose custom/unknown. Under
@@ -334,9 +332,7 @@ export function buildArtifactRow(
     candidate.projectRoot ?? root ?? candidate.path,
     candidate.name,
   );
-  const cost = fg(isCurrent ? tokens.selectionText : costColors(tokens)[rebuild.cost])(
-    categoryGlyph(rebuild.cost),
-  );
+  const cost = fg(costColors(tokens)[rebuild.cost])(categoryGlyph(rebuild.cost));
   // The parent path earns its column only when it says something the group
   // header above the row does not already say.
   const parent = root ? artifactParentLabel(root, candidate.path) : "";
@@ -512,6 +508,35 @@ function joinStyled(segments: StyledText[]): StyledText {
 /** Concatenate already-styled segments (e.g. meter bar + label) into one text. */
 export function concatStyled(...parts: Array<Pick<StyledText, "chunks">>): StyledText {
   return new StyledText(parts.flatMap((part) => part.chunks));
+}
+
+/**
+ * Lay out indivisible styled units into lines. Terminal word wrapping is not
+ * enough for legend entries: it can strand a bullet at the end of one line and
+ * move its label to the next. Units wider than `width` still occupy their own
+ * line; callers size those entries compactly before reaching this helper.
+ */
+export function layoutStyledUnits(
+  units: readonly { text: Pick<StyledText, "chunks">; width: number }[],
+  width: number,
+  gapWidth = 3,
+): StyledText[] {
+  const lines: StyledText[] = [];
+  const gap = t`${" ".repeat(gapWidth)}`;
+  let line = t``;
+  let used = 0;
+  for (const unit of units) {
+    if (used > 0 && used + gapWidth + unit.width > width) {
+      lines.push(line);
+      line = t``;
+      used = 0;
+    }
+    const needsGap = used > 0;
+    line = concatStyled(line, needsGap ? gap : t``, unit.text);
+    used += (needsGap ? gapWidth : 0) + unit.width;
+  }
+  if (used > 0) lines.push(line);
+  return lines.length > 0 ? lines : [t``];
 }
 
 /**
