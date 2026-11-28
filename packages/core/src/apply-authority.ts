@@ -1230,26 +1230,6 @@ function removeIncompleteLockDir(lock: ApplyAuthorityLock): void {
 
 const cleanupMutexName = "cleanup.lock";
 
-function tryRecoverCleanupMutex(path: string): boolean {
-  const lock = readLock(path, "registry");
-  if (lock.owner) {
-    if (proveOwner(lock.owner) !== "not_found") return false;
-  } else {
-    try {
-      const stat = lstatSync(path);
-      if (Date.now() - Number(stat.mtimeMs) < incompleteLockGraceMs) return false;
-    } catch {
-      return false;
-    }
-  }
-  try {
-    removeLockByTombstone(lock, Boolean(lock.owner));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Serialize user-requested cleanup. Stale-lock snapshots must not be able to
  * move a replacement registry mutex after another cleanup has completed. The
  * cleanup mutex itself is never included in the lock inventory. */
@@ -1281,7 +1261,19 @@ function acquireApplyCleanupMutex(): { path: string; release(): void } | undefin
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      tryRecoverCleanupMutex(path);
+      // Never recover a cleanup mutex automatically. A crashed cleanup is rare,
+      // and moving or replacing its mutex would recreate the same race this
+      // mutex exists to prevent. Report it for explicit manual inspection.
+      const existing = readLock(path, "registry");
+      if (existing.owner && proveOwner(existing.owner) === "not_found") return undefined;
+      if (!existing.owner) {
+        try {
+          if (Date.now() - Number(lstatSync(path).mtimeMs) >= incompleteLockGraceMs)
+            return undefined;
+        } catch {
+          return undefined;
+        }
+      }
       pause(5);
     }
   }
@@ -1301,7 +1293,8 @@ export function removeProvenStaleApplyLocks(): {
       kept: [
         {
           path: join(applyAuthorityDir(), cleanupMutexName),
-          reason: "another apply-unlock cleanup is still running or its owner is uncertain",
+          reason:
+            "cleanup mutex is present; inspect it and remove it manually only after proving no apply-unlock is running",
         },
       ],
     };

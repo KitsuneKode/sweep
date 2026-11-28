@@ -749,6 +749,31 @@ console.log(JSON.stringify(removeProvenStaleApplyLocks()));
   expect(existsSync(registryLock)).toBe(true);
 }, 10_000);
 
+test("a stale cleanup mutex blocks automatic cleanup for manual inspection", () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const cleanupLock = join(authority, "cleanup.lock");
+  const sessionLock = join(authority, "sessions", "incomplete.lock");
+  mkdirSync(sessionLock, { recursive: true });
+  mkdirSync(cleanupLock, { recursive: true });
+  chmodSync(authority, 0o700);
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(sessionLock, oldTime, oldTime);
+  utimesSync(cleanupLock, oldTime, oldTime);
+
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed).toHaveLength(0);
+  expect(result.kept).toEqual([
+    {
+      path: cleanupLock,
+      reason:
+        "cleanup mutex is present; inspect it and remove it manually only after proving no apply-unlock is running",
+    },
+  ]);
+  expect(existsSync(sessionLock)).toBe(true);
+  expect(existsSync(cleanupLock)).toBe(true);
+});
+
 test("session ids cannot escape the sessions directory as path segments", async () => {
   const root = fixture();
   const target = join(root, "project");

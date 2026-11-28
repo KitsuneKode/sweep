@@ -418,7 +418,9 @@ Rust owner whose host pid and every registered destructive child pid are absent.
 Live, suspended, cross-host, different-user, reused/uncertain pid, malformed,
 and unregistered-native-owner cases are kept. Cleanup operations are serialized by a separate conservative cleanup mutex so
 one cleanup cannot use a stale snapshot to move a replacement registry mutex
-created after another cleanup finished. Proven deletion is then a
+created after another cleanup finished. A crashed or uncertain cleanup mutex is
+kept for manual inspection rather than automatically replaced, because replacing
+it would recreate the race it exists to prevent. Proven deletion is then a
 compare-and-delete tombstone rename: the exact directory inode and owner
 identity are re-verified after the atomic rename, and changed or replacement
 locks are restored rather than deleted. Incomplete session or registry lock
