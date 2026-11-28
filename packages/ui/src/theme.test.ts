@@ -15,6 +15,7 @@ import {
   ROW_BAR_STRONG,
   type ThemeTokens,
 } from "./theme.js";
+import { ansi16ToRgb, rgbToAnsi16 } from "./ansi-color-depth.js";
 
 describe("resolveTheme", () => {
   const original = process.env.COLORFGBG;
@@ -171,6 +172,23 @@ describe("category hue separation", () => {
   );
 });
 
+function effectiveSurface(theme: ThemeTokens, color: string): string {
+  if (color !== "transparent") return color;
+  // ANSI-16 light intentionally leaves the canvas to the terminal. The C+
+  // light terminal contract is a light default background, so verify contrast
+  // against white rather than treating transparency as a colour.
+  return theme.text === "#000000" ? "#ffffff" : "#000000";
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+function rgbToHex([r, g, b]: [number, number, number]): string {
+  return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+}
+
 const CONTRAST_SUITES: [string, ThemeTokens][] = [
   ["dark (C+)", darkTheme],
   ["light (C+)", lightTheme],
@@ -222,9 +240,10 @@ describe.each(CONTRAST_SUITES)("%s WCAG 2.1 contrast", (_name, theme) => {
 
     for (const [surfaceName, surface] of surfaces) {
       for (const [fgName, color] of foregrounds) {
-        expect(contrastRatio(color, surface), `${fgName} on ${surfaceName}`).toBeGreaterThanOrEqual(
-          4.5,
-        );
+        expect(
+          contrastRatio(color, effectiveSurface(theme, surface)),
+          `${fgName} on ${surfaceName}`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
@@ -232,7 +251,7 @@ describe.each(CONTRAST_SUITES)("%s WCAG 2.1 contrast", (_name, theme) => {
   test("project size bars hold 3:1 on the page and on the cursor row", () => {
     for (const mix of [ROW_BAR_SOFT, ROW_BAR_STRONG]) {
       const bar = mixHex(theme.meterTrack, theme.textMuted, mix);
-      expect(contrastRatio(bar, theme.bg)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(bar, effectiveSurface(theme, theme.bg))).toBeGreaterThanOrEqual(3);
       expect(contrastRatio(bar, theme.selectionSoftBg)).toBeGreaterThanOrEqual(3);
     }
   });
@@ -258,7 +277,32 @@ describe.each(CONTRAST_SUITES)("%s WCAG 2.1 contrast", (_name, theme) => {
       theme.selectionBg,
       theme.selectionSoftBg,
     ]) {
-      expect(contrastRatio(theme.borderFocus, surface)).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(theme.borderFocus, effectiveSurface(theme, surface)),
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe("light ANSI-16 terminal fallback", () => {
+  test("normal canvas and footer stay transparent while selection and keycaps keep visible fills", () => {
+    expect(lightAnsi16Theme.bg).toBe("transparent");
+    expect(lightAnsi16Theme.statusBg).toBe("transparent");
+    for (const fill of [
+      lightAnsi16Theme.controlBg,
+      lightAnsi16Theme.selectionBg,
+      lightAnsi16Theme.selectionSoftBg,
+    ]) {
+      expect(rgbToAnsi16(...hexToRgb(fill))).toBe(7);
+    }
+  });
+
+  test("caution and build fall back to readable default black instead of ANSI yellow", () => {
+    for (const color of [lightAnsi16Theme.warning, lightAnsi16Theme.costBuild]) {
+      const index = rgbToAnsi16(...hexToRgb(color));
+      expect(index).toBe(0);
+      const quantized = rgbToHex(ansi16ToRgb(index));
+      expect(contrastRatio(quantized, "#ffffff")).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

@@ -181,7 +181,7 @@ export function ProjectDetails({
           ? t`${fg(tokens.accent)(formatBytes(facts.queuedBytes))}${fg(tokens.textMuted)(
               `  ${queuedCount} of ${project.artifacts.length}`,
             )}`
-          : t`${fg(tokens.textMuted)(`nothing of ${project.artifacts.length}`)}`,
+          : t`${fg(tokens.textMuted)(`none of ${facts.groups.length} kinds`)}`,
       )}
       <text content="" />
       <StackBar

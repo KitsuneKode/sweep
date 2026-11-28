@@ -242,6 +242,54 @@ describe("ProjectDetails terminal sanitization", () => {
     }
   });
 
+  test("zero queued projects read as none of their kinds", async () => {
+    const now = Date.parse("2026-11-27T12:00:00Z");
+    const projectRoot = join(root, "web-app");
+    const candidates = ["node_modules", ".next", "dist", "coverage"].map(
+      (kind, index) =>
+        ({
+          id: `c${index}`,
+          path: join(projectRoot, kind),
+          name: kind,
+          kind,
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 128,
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        }) as ScanCandidate,
+    );
+    const [project] = buildProjects(candidates, new Set(), root, now);
+    let setup!: Awaited<ReturnType<typeof testRender>>;
+    await act(async () => {
+      setup = await testRender(
+        <ProjectDetails
+          project={project!}
+          selectedIds={new Set()}
+          tokens={darkTheme}
+          width={44}
+          height={24}
+          now={now}
+        />,
+        { width: 44, height: 24 },
+      );
+    });
+    try {
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("none of 4 kinds");
+      expect(frame).not.toContain("nothing of 4");
+    } finally {
+      await act(async () => {
+        setup.renderer.destroy();
+      });
+    }
+  });
+
   test("ProjectsView keeps repo name and short branch-missing token visible at 80, 100, and 120 columns", async () => {
     const now = Date.parse("2026-11-27T12:00:00Z");
     const day = 86_400_000;
@@ -322,6 +370,7 @@ describe("ProjectDetails terminal sanitization", () => {
         expect(frame).toContain("app · merged");
         expect(frame).toContain("app · branch missing");
         expect(frame).not.toContain("…missing");
+        expect(frame).not.toContain("branch gone");
       } finally {
         await act(async () => {
           setup.renderer.destroy();

@@ -23,7 +23,14 @@ import {
 } from "./presentation.js";
 import { SECTION_TITLE, diskGainedText, type Project, type ProjectRow } from "./projects.js";
 import { cellWidth, clipCells, clipStart, clipWords } from "./text-cells.js";
-import { costColors, mixHex, ROW_BAR_SOFT, ROW_BAR_STRONG, type ThemeTokens } from "./theme.js";
+import {
+  costColors,
+  detectColorDepth,
+  mixHex,
+  ROW_BAR_SOFT,
+  ROW_BAR_STRONG,
+  type ThemeTokens,
+} from "./theme.js";
 
 export interface ProjectsViewProps {
   tokens: ThemeTokens;
@@ -294,7 +301,9 @@ export function ProjectsView(props: ProjectsViewProps) {
   );
   // Storage Card spans full usable width above the list + details columns.
   const useCardSurface = height >= 20 && usable >= 56;
-  const cardBg = useCardSurface ? tokens.surface : tokens.bg;
+  const lightAnsi16 =
+    detectColorDepth() === "16" && tokens.text === "#000000" && tokens.accent === "#0044cc";
+  const cardBg = lightAnsi16 ? "transparent" : useCardSurface ? tokens.surface : tokens.bg;
   const cardInner = Math.max(20, usable - (useCardSurface ? 2 : 0));
 
   const focusRow = rows[cursor];
@@ -559,12 +568,10 @@ export function ProjectsView(props: ProjectsViewProps) {
         if (p.worktreeOf !== undefined) {
           const stateless = where.replace(/ · (branch missing|merged|worktree)$/, "");
           const state = where.match(/ · (branch missing|merged|worktree)$/)?.[1];
-          const stateShort =
-            state === "branch missing" ? "branch gone" : state === "worktree" ? "worktree" : state;
           const wtLabel = [
             where,
-            stateShort ? `${stateless} · ${stateShort}` : stateless,
-            state === "branch missing" ? `${stateless} · gone` : stateless,
+            state ? `${stateless} · ${state}` : stateless,
+            state ?? stateless,
             stateless,
           ].find((label) => cellWidth(label) <= rowRestW);
           if (!wtLabel) return "";

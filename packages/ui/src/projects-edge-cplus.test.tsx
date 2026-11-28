@@ -162,22 +162,25 @@ describe("Direction C+ projects edge polish", () => {
   });
 
   test("artifact kinds drop as whole metadata rather than clipping a kind mid-word", async () => {
-    const frame = await renderProjects(
-      [
-        candidate({
-          id: "worktree",
-          path: "/tmp/projects/.worktrees/wt-orphaned-experiment/node_modules",
-          name: "node_modules",
-          kind: "node_modules",
-          projectRoot: "/tmp/projects/.worktrees/wt-orphaned-experiment",
-          worktreeOf: "/tmp/projects/core-api",
-          worktreeState: "upstream_gone",
-        }),
-      ],
-      { width: 100, height: 32 },
-    );
-    expect(frame).toContain("core-api · branch");
-    expect(frame).not.toContain("node_mo…");
+    for (const width of [100, 120] as const) {
+      const frame = await renderProjects(
+        [
+          candidate({
+            id: "worktree",
+            path: "/tmp/projects/.worktrees/wt-orphaned-experiment/node_modules",
+            name: "node_modules",
+            kind: "node_modules",
+            projectRoot: "/tmp/projects/.worktrees/wt-orphaned-experiment",
+            worktreeOf: "/tmp/projects/core-api",
+            worktreeState: "upstream_gone",
+          }),
+        ],
+        { width, height: width === 120 ? 34 : 32 },
+      );
+      expect(frame).toContain("branch missing");
+      expect(frame).not.toContain("branch gone");
+      expect(frame).not.toContain("node_mo…");
+    }
   });
 
   test("16-colour light cost hues quantize to separate cyan and magenta, never accent blue", () => {
