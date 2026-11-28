@@ -75,7 +75,10 @@
   --gutter: clamp(1rem, 0.4rem + 2.6vw, 2.5rem);
   --pad: clamp(1.25rem, 0.6rem + 2.4vw, 2.5rem);
   --section-pad: clamp(4.5rem, 2.5rem + 6vw, 8.5rem);
+  /* Three radii: strips and nested surfaces, cards, and feature frames. */
+  --radius-sm: 6px;
   --radius: 10px;
+  --radius-lg: 16px;
   /* Height of a panel's folder tab, which sits above the panel's box. */
   --tab-h: 1.75rem;
 
@@ -494,7 +497,7 @@ body:has(.sw) {
 .sw-window {
   position: relative;
   padding: 0.5rem;
-  border-radius: calc(var(--radius) + 6px);
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 
@@ -1324,7 +1327,7 @@ body:has(.sw) {
   display: grid;
   gap: 1.5rem;
   padding: clamp(1.25rem, 0.75rem + 2vw, 2.5rem);
-  border-radius: calc(var(--radius) + 6px);
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 .sw-race-head {
@@ -2166,7 +2169,7 @@ body:has(.sw) {
   margin: 0;
   padding: clamp(1rem, 0.6rem + 1vw, 1.5rem) clamp(1rem, 0.6rem + 1vw, 1.5rem) 0;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent),
@@ -2313,7 +2316,7 @@ body:has(.sw) {
   margin-inline: var(--pad);
   padding: clamp(1.25rem, 1rem + 1vw, 2rem);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   background:
     radial-gradient(
         circle at 1px 1px,
@@ -2368,7 +2371,7 @@ body:has(.sw) {
   min-block-size: 100%;
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   background: var(--bg-raise);
   color: var(--text-soft);
   font-size: 0.875rem;
@@ -2455,7 +2458,7 @@ body:has(.sw) {
   margin: 0;
   padding: clamp(1.1rem, 0.9rem + 1vw, 1.5rem);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 .integration-card-wide {
