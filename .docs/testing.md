@@ -444,8 +444,9 @@ it remains a small synthetic qualification, not a large-storage benchmark.
 ### Rust follow-up review
 
 `bun run rust:check` covers filename collisions, cancelled sizing refunds,
-replacement identities, frozen alias coverage and direct native SIGINT/SIGTERM
-outcome partitions. To lint test code as well as library code, run
+replacement identities, frozen alias coverage, direct native SIGINT/SIGTERM
+outcome partitions, and the fatal SIGTERM disposition of hosted controlled
+apply. To lint test code as well as library code, run
 `cargo clippy --workspace --all-targets --locked -- -D warnings`. The macOS/Windows
 CI legs now run that command before their native tests.
 

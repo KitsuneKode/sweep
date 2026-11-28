@@ -614,6 +614,33 @@ function freshTrashDir(targetDir: string): string {
   throw new GuardrailError("Unable to reserve a unique trash directory; nothing removed");
 }
 
+declare const __SWEEP_APPLY_FAULT_INJECTION__: boolean | undefined;
+
+/**
+ * Deterministic fault-injection pause used only by qualification builds. The
+ * published bundle defines the constant false, so Bun dead-code elimination
+ * removes this hook and its environment variables from release artifacts.
+ */
+let applyFaultPauseFired = false;
+function pauseForApplyFaultInjection(deletedCount: number): void {
+  if (typeof __SWEEP_APPLY_FAULT_INJECTION__ === "undefined" || !__SWEEP_APPLY_FAULT_INJECTION__)
+    return;
+  const after = Number(process.env.SWEEP_TEST_PAUSE_AFTER_DELETED ?? "");
+  const pauseMs = Number(process.env.SWEEP_TEST_PAUSE_MS ?? "");
+  if (
+    applyFaultPauseFired ||
+    !Number.isSafeInteger(after) ||
+    after <= 0 ||
+    deletedCount < after ||
+    !Number.isSafeInteger(pauseMs) ||
+    pauseMs <= 0 ||
+    pauseMs > 30_000
+  )
+    return;
+  applyFaultPauseFired = true;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pauseMs);
+}
+
 export async function executePlanDeletion(
   plan: ScanPlan,
   engine: EngineBackend,
@@ -840,6 +867,7 @@ export async function executePlanDeletion(
       activePath = undefined;
       activeBytes = 0;
       paintDeletion();
+      pauseForApplyFaultInjection(current);
     },
     onActivity: (entry: import("@kitsunekode/sweep-protocol").ScanEntry, count: number) => {
       if (activePath !== entry.path) return;

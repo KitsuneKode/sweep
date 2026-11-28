@@ -119,11 +119,23 @@ export async function collectDoctorChecks(
   const rustOk = rustProbe.available;
   const rustExecutable = rustProbe.resolvedPath ?? rustProbe.binary;
   let rustSafetyOk = false;
+  let missingRustCapabilities = [
+    "controlled cancellation",
+    "saved-plan identity",
+    "host-death containment",
+  ];
   if (rustOk && rustProbe.resolvedPath) {
     // The same bound, trust-checked engine the probe selected; an incompatible
     // or broken engine is reported rather than certified.
     const capabilities = readRustEngineCapabilities();
-    rustSafetyOk = capabilities?.applyControl === true && capabilities?.planIdentity === true;
+    missingRustCapabilities = capabilities
+      ? [
+          ...(capabilities.applyControl === true ? [] : ["controlled cancellation"]),
+          ...(capabilities.planIdentity === true ? [] : ["saved-plan identity"]),
+          ...(capabilities.hostLiveness === true ? [] : ["host-death containment"]),
+        ]
+      : missingRustCapabilities;
+    rustSafetyOk = missingRustCapabilities.length === 0;
   }
   const engine = resolveEngineBackend(opts, { warnOnFallback: false });
   const embeddedUi = hasRegisteredUiModule();
@@ -303,7 +315,7 @@ export async function collectDoctorChecks(
       name: "rust_apply_safety",
       ok: rustSafetyOk,
       detail: rustSafetyOk
-        ? "controlled cancellation and plan identity supported"
+        ? "controlled cancellation, plan identity, and host-death containment supported"
         : "missing or incompatible native capabilities",
       ...(!rustSafetyOk
         ? {
@@ -311,7 +323,7 @@ export async function collectDoctorChecks(
               ? "capabilities_unsupported"
               : "engine_unavailable") as DoctorCheckReasonKind,
             reason: rustOk
-              ? "Native Rust engine lacks controlled cancellation or plan identity support."
+              ? `Native Rust engine is missing required apply capabilities: ${missingRustCapabilities.join(", ")}.`
               : "Native Rust engine is unavailable, so native apply capabilities could not be verified.",
           }
         : {}),

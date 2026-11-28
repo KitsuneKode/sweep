@@ -144,24 +144,32 @@ function cliSharedDefines(): Record<string, string> {
     __SWEEP_VERSION__: JSON.stringify(readCliVersion()),
     __OPENTUI_REQUIRED_RANGE__: JSON.stringify(readOpenTuiRequiredRange()),
     __OPENTUI_REQUIRED_EXPORTS__: JSON.stringify(readOpenTuiRequiredExports()),
+    __SWEEP_APPLY_FAULT_INJECTION__: "false",
   };
 }
 
 /** Node CLI bundle; sweep-ui.js is loaded at runtime and stays external. */
-export async function buildCliBundle(): Promise<Bun.BuildOutput> {
+export async function buildCliBundle(
+  options: { outdir?: string; applyFaultInjection?: boolean } = {},
+): Promise<Bun.BuildOutput> {
+  const outdir = options.outdir ?? DIST_DIR;
   const result = await runBundle("cli", {
     entrypoints: [join(REPO_ROOT, "apps/cli/src/bin.ts")],
     target: "node",
     format: "esm",
     naming: { entry: "sweep.[ext]" },
     external: ["@opentui/core", "./sweep-ui.js", "@kitsunekode/sweep-ui"],
-    define: cliSharedDefines(),
+    define: {
+      ...cliSharedDefines(),
+      __SWEEP_APPLY_FAULT_INJECTION__: options.applyFaultInjection === true ? "true" : "false",
+    },
     banner: `#!/usr/bin/env node\n${NO_COLOR_BOOTSTRAP}\n`,
     root: REPO_ROOT,
     tsconfig: join(REPO_ROOT, "apps/cli/tsconfig.json"),
+    outdir,
   });
 
-  const sweepPath = join(DIST_DIR, "sweep.js");
+  const sweepPath = join(outdir, "sweep.js");
   chmodSync(sweepPath, 0o755);
   return result;
 }

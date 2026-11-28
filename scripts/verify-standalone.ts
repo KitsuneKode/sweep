@@ -5,7 +5,7 @@
  * engine (the binary embeds it) - the caller's `unless` guard skips when
  * absent.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,14 @@ try {
     if (code !== 0) {
       process.exitCode = code;
       break;
+    }
+  }
+  if (process.exitCode === 0 || process.exitCode === undefined) {
+    const artifact = readFileSync(bin);
+    for (const hook of ["SWEEP_TEST_PAUSE_AFTER_DELETED", "SWEEP_TEST_PAUSE_MS"]) {
+      if (artifact.includes(hook)) {
+        throw new Error(`standalone release artifact contains apply fault hook ${hook}`);
+      }
     }
   }
 } finally {

@@ -213,6 +213,9 @@ jobs:
           python3 scripts/smoke-active-ui.py --exit-signal SIGHUP
           python3 scripts/smoke-active-ui.py --exit-signal SIGTERM
 
+      - name: Qualify terminal job control during active native removal
+        run: python3 scripts/qualify-apply-suspension.py
+
       - name: Qualify one bound native engine across the packaged CLI and UI bundles
         run: |
           python3 scripts/smoke-engine-binding-ui.py --mode ui-binds
@@ -320,6 +323,14 @@ jobs:
 
       - name: Build release engine for installed package qualification
         run: cargo build --release -p sweep-engine-cli --locked
+
+      - name: Qualify forced host death at the deletion boundary
+        shell: bash
+        run: python3 scripts/qualify-apply-host-death.py --engine both --files 2048
+
+      - name: Qualify terminal job control during active native removal (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python3 scripts/qualify-apply-suspension.py
 
       - name: Install local tarballs and verify owned scan-save-apply
         run: bun run scripts/smoke-package.ts --online

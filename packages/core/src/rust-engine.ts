@@ -447,8 +447,10 @@ const MAX_ENGINE_STDERR = 64 * 1024;
 const MAX_EVENT_LINE = 4 * 1024 * 1024;
 
 /**
- * SIGTERM first so the engine can flush; SIGKILL if it ignores the signal.
- * Leaving a live `sweep-engine` child after Ctrl+C is what hangs `sweep ui`.
+ * SIGTERM first: scan/direct/native children that handle it can flush, while
+ * hosted controlled apply intentionally treats it as the fatal hard stop.
+ * SIGKILL remains the fallback. Leaving a live `sweep-engine` child after
+ * Ctrl+C is what hangs `sweep ui`.
  */
 function terminateEngine(proc: ChildProcess): void {
   if (proc.exitCode !== null || proc.signalCode !== null) return;
@@ -486,12 +488,28 @@ async function runEngineAsync(
       throw engineUseError(error);
     }
   }
+  const cooperative = options.cooperativeApply === true;
   const proc = spawn(executable, args, {
     cwd: options.cwd ?? process.cwd(),
-    stdio: ["pipe", "pipe", "pipe"],
-    // Terminal Ctrl+C must reach the host, not kill apply before its report.
-    // Keep the child referenced and its pipes open; this is not a daemon.
-    detached: options.cooperativeApply === true && process.platform !== "win32",
+    // Cooperative apply gets fd 3, a write-endless liveness pipe. The host
+    // never writes to it; forced host death closes it and the engine exits
+    // instead of continuing deletion as an orphan. fd 3 stays open in this
+    // host until the child closes because proc.stdio retains the stream.
+    stdio: cooperative ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+    env: cooperative
+      ? {
+          ...process.env,
+          SWEEP_HOST_LIVENESS_FD: "3",
+          SWEEP_HOST_LIVENESS_REQUIRED: "1",
+          SWEEP_HOST_PID: String(process.pid),
+        }
+      : process.env,
+    // Controlled apply deliberately stays in the host terminal process group.
+    // The engine ignores keyboard-generated SIGINT/SIGQUIT/SIGHUP and honors
+    // the explicit cancel protocol, while Ctrl+Z reaches both processes as one
+    // terminal job. Keeping them together is what prevents both an invisible
+    // deletion and the historical host freeze.
+    detached: false,
   });
 
   if (options.verifySpawned && proc.pid !== undefined) {
@@ -517,41 +535,9 @@ async function runEngineAsync(
     let settled = false;
     let consumerWork: Promise<void> = Promise.resolve();
 
-    // A detached cooperative-apply child runs in its own process group, so
-    // terminal job control (Ctrl+Z -> SIGTSTP) never reaches it. Without
-    // forwarding, the host freezes while the deletion keeps running - the
-    // worst possible lie. Forward stop to the child group, then SIGSTOP the
-    // host (uncatchable, so the suspend is reliable); on resume the shell
-    // SIGCONTs only the host, which then forwards SIGCONT to the child.
-    const detachedGroup =
-      options.cooperativeApply === true && process.platform !== "win32" && proc.pid !== undefined
-        ? -proc.pid
-        : 0;
-    const onSigtstp = () => {
-      try {
-        process.kill(detachedGroup, "SIGTSTP");
-      } catch {
-        // Child group already gone.
-      }
-      process.kill(process.pid, "SIGSTOP");
-    };
-    const onSigcont = () => {
-      try {
-        process.kill(detachedGroup, "SIGCONT");
-      } catch {
-        // Child group already gone.
-      }
-    };
-    if (detachedGroup !== 0) {
-      process.on("SIGTSTP", onSigtstp);
-      process.on("SIGCONT", onSigcont);
-    }
-
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      process.removeListener("SIGTSTP", onSigtstp);
-      process.removeListener("SIGCONT", onSigcont);
       fn();
     };
 
@@ -672,7 +658,10 @@ async function runEngineAsync(
         return;
       }
       // Finish the current removal and drain an authoritative outcome report.
-      proc.stdin.end('{"type":"cancel"}\n');
+      // Keep the control pipe open after writing cancel: on Windows the
+      // supervisor treats EOF as host death and must keep watching it while
+      // in-flight cancellation cleanup runs.
+      proc.stdin.write('{"type":"cancel"}\n');
       const watchdog = setTimeout(() => {
         proc.kill("SIGKILL");
         settle(() =>
@@ -830,12 +819,14 @@ export async function applyPlanViaRust(
   }
   let controlled = false;
   let identityChecked = false;
+  let hostLiveness = false;
   let preflightProgress = false;
   let removalProgress = false;
   try {
     const supported = JSON.parse(capabilities.stdout);
     controlled = capabilities.status === 0 && supported.applyControl === true;
     identityChecked = capabilities.status === 0 && supported.planIdentity === true;
+    hostLiveness = capabilities.status === 0 && supported.hostLiveness === true;
     preflightProgress = capabilities.status === 0 && supported.applyPreparation === true;
     removalProgress =
       capabilities.status === 0 && supported.applyActivity === true && onActivity !== undefined;
@@ -850,6 +841,11 @@ export async function applyPlanViaRust(
   if (!identityChecked)
     throw new ApplyRefusedError(
       "This Rust engine lacks saved-plan identity checks. Update the native package, then review again. Nothing was removed.",
+      "engine_unavailable",
+    );
+  if (!hostLiveness)
+    throw new ApplyRefusedError(
+      "This Rust engine lacks host-death apply containment. Update the native package, then review again. Nothing was removed.",
       "engine_unavailable",
     );
   let report: ApplyReport | undefined;

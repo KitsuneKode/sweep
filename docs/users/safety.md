@@ -167,9 +167,19 @@ is not proof that its contents survived a failed parent operation. Inspect or
 re-scan the tree before retrying.
 
 If a native engine stops responding, the host's watchdog may terminate it and
-report an unknown outcome. An OS crash, forced kill or power loss may also prevent
-a final receipt. Re-scan the actual tree before deciding what remains; do not
-blindly retry an old plan as if no deletion happened.
+report an unknown outcome. The destructive native engine is host-bound: on Linux
+and macOS it watches a host-liveness pipe (with a kernel parent-death signal on
+Linux), and on Windows its worker is contained in a kill-on-close job object. If
+the consenting host is killed forcefully, deletion must stop rather than continue
+as an orphan. An OS crash, forced kill, or power loss can still interrupt one
+filesystem operation and cannot produce a final receipt, so the journal outcome
+is unknown. Re-scan the actual tree before deciding what remains; do not blindly
+retry an old plan as if no deletion happened.
+
+Ctrl+Z uses ordinary terminal job control. The host and native engine are stopped
+as one job; deletion does not continue invisibly while the host is suspended, and
+`fg` resumes both. A blocked filesystem syscall can still finish only when the OS
+returns from that syscall.
 
 ## Sizes and disk space
 
@@ -207,9 +217,12 @@ then commits outcomes when the engine returns a complete report. Inspect one
 with `sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`).
 The command reads receipts; it never restores, unlocks or retries deletion.
 An incomplete armed journal reports unknown outcomes. An unresolved apply lock
-blocks another CLI apply using that config directory, because a detached engine
-may still be active. This cooperative lock does not stop external filesystem
-writers or callers invoking the core engine API directly.
+blocks another CLI apply using that config directory because deletion may have
+been partial and the owner must be inspected before retrying. Host-bound native
+apply is designed not to survive a forced host kill, but the lock is still not
+auto-deleted: PID reuse, direct core callers, external filesystem writers, and
+unclean shutdowns are not proof of safety. This cooperative lock does not stop
+external filesystem writers or callers invoking the core engine API directly.
 
 A size-ceiling refusal or a lock conflict before removal preserves the TUI scan
 and queue. A fresh-size refusal commits an all-unattempted journal; an early

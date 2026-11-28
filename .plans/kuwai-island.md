@@ -798,22 +798,25 @@ KILL` guarantees only that `sweep` itself dies when Quickshell dies; it does
 and does not watch stdin EOF during the walk). To prevent orphaned
 `sweep-engine` processes under both clean cancel and `SIGKILL` of the shell:
 
-1. **Native parent-death teardown inside `sweep-engine` (Linux):** On Linux,
-   `crates/sweep-engine-cli` calls `prctl(PR_SET_PDEATHSIG, SIGKILL)` at
-   startup followed immediately by a `getppid() != expected_ppid` race check
-   (exiting immediately if the parent already died between `fork()` and
-   `prctl()`). In addition, `sweep` passes a dedicated parent-death control
-   pipe (or Linux `pidfd_open(ppid)` watcher thread in `sweep-engine`) that
-   flips the cancellation `AtomicBool` and terminates the engine cleanly on
-   parent EOF/exit.
-2. **Shared process group for scans; controlled group for apply:** For
-   read-only scan/widget invocations, `sweep` keeps `sweep-engine` in `sweep`'s
-   own process group (it does **not** call `setpgid` to detach the scan engine
+1. **Native parent-death teardown inside controlled apply:** On Linux,
+   controlled destructive apply in `crates/sweep-engine-cli` calls
+   `prctl(PR_SET_PDEATHSIG, SIGKILL)` at startup followed immediately by a
+   `getppid() != expected_ppid` race check (exiting immediately if the parent
+   already died between `fork()` and `prctl()`). In addition, `sweep` passes a
+   dedicated parent-death control pipe that terminates the engine on parent
+   EOF/exit. macOS uses the pipe plus parent-exit observation. This lifecycle
+   is required for destructive apply; read-only scan/widget teardown below is
+   process-group or cgroup based.
+2. **Shared process group for scans and controlled apply:** For read-only
+   scan/widget invocations, `sweep` keeps `sweep-engine` in `sweep`'s own
+   process group (it does **not** call `setpgid` to detach the scan engine
    into a separate group). When `sweep` receives `SIGTERM`/`SIGINT` directly,
    it forwards `SIGTERM` to the `sweep-engine` child PID and escalates to
-   `SIGKILL` after `2 s`. Cooperative apply is intentionally different: it may
-   use a controlled child process group so terminal Ctrl+Z can suspend host and
-   engine together, but it remains host-bound and fail-stop under
+   `SIGKILL` after `2 s`. Cooperative apply also remains in the host terminal
+   process group so Ctrl+Z suspends host and engine together; unlike scans,
+   the hosted controlled engine ignores terminal-generated SIGINT/SIGQUIT/
+   SIGHUP and waits for the explicit cancel channel so it can produce its
+   authoritative report. It remains host-bound and fail-stop under
    [release-0.6.0.md](release-0.6.0.md) #185. Apply must not become a
    detached survivor after the consenting host dies.
 3. **Host-side process-group / scope teardown in Kuwai:** Kuwai launches the
