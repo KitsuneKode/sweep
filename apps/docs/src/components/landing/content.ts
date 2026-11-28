@@ -244,7 +244,7 @@ export const KEY_GROUPS: { group: string; rows: [string, string][] }[] = [
     rows: [
       ["Move the cursor", "↑ ↓ or j k"],
       ["First or last item", "Home End or g G"],
-      ["Page up or down", "PageUp PageDown or Ctrl-U Ctrl-D"],
+      ["Page up or down", "PageUp PageDown or Ctrl+U Ctrl+D"],
       ["Fold or open a group", "← → or h l"],
       ["Filter artifacts", "/"],
       ["Search actions and settings", "Ctrl+K or F2"],
@@ -274,7 +274,7 @@ export const KEY_GROUPS: { group: string; rows: [string, string][] }[] = [
     group: "Leave",
     rows: [
       ["Walk back one layer, never quit", "Esc"],
-      ["Quit, even inside a dialog", "q or Ctrl-C"],
+      ["Quit, even inside a dialog", "q or Ctrl+C"],
     ],
   },
   {

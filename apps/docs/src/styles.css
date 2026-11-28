@@ -311,10 +311,11 @@ html.transitioning *::after {
 .nf {
   display: grid;
   justify-items: center;
-  align-content: center;
+  /* Top-aligned, not centred: late search suggestions must not shift the page. */
+  align-content: start;
   gap: 1.25rem;
   min-block-size: 100svh;
-  padding-block: 4rem;
+  padding-block: clamp(5.5rem, 3rem + 10vh, 9rem) 4rem;
   padding-inline: 1.25rem;
   text-align: center;
   color: var(--color-fd-foreground);
@@ -407,8 +408,11 @@ html.transitioning *::after {
   display: grid;
   gap: 0.75rem;
   justify-items: center;
+  /* A fixed box: suggestions that arrive later add rows, never width. */
+  inline-size: min(100%, 40rem);
 }
-.nf-next > p:first-child {
+.nf-next > p:not(.nf-links) {
+  margin-block-start: 0.75rem;
   color: var(--color-fd-muted-foreground);
   font-size: 0.875rem;
 }
@@ -577,6 +581,12 @@ body {
   background: var(--hover-bg);
   color: var(--text);
 }
+/* The current section reads as pressed in, so the header says where you are. */
+.site-nav a[aria-current="page"],
+.site-mobile-nav a[aria-current="page"] {
+  background: var(--hover-bg);
+  color: var(--text);
+}
 .site-header-actions {
   display: flex;
   flex-shrink: 0;
@@ -629,6 +639,30 @@ body {
 }
 .site-install-link:hover {
   filter: brightness(1.05);
+}
+/* Pressed feedback for every chrome control, matching the landing buttons. */
+@media (prefers-reduced-motion: no-preference) {
+  :is(
+    .site-nav a,
+    .site-header-actions > a,
+    .site-theme-switch,
+    .site-menu-button,
+    .site-mobile-nav a
+  ) {
+    transition:
+      background-color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 180ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  :is(
+    .site-nav a,
+    .site-header-actions > a,
+    .site-theme-switch,
+    .site-menu-button,
+    .site-mobile-nav a
+  ):active {
+    transform: scale(0.96);
+  }
 }
 .site-footer {
   border-block-start: 1px solid var(--line);
@@ -697,6 +731,9 @@ body {
   font-size: 0.8125rem;
 }
 .site-footer-bottom a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
   color: var(--text-soft);
   text-decoration: none;
 }
@@ -816,4 +853,32 @@ body {
 }
 .integration-card code {
   white-space: nowrap;
+}
+
+/*
+ * Fumadocs' floating copy control is translucent, so scrolled code showed
+ * through it on narrow screens. Give it the card's own surface and a short
+ * fade on its leading edge so long commands slide under it cleanly.
+ */
+figure.shiki > div:first-child:has(> button) {
+  inset-inline-end: 0;
+  padding-inline: 0.25rem 0.5rem;
+  border-radius: 0.5rem 0 0 0.5rem;
+  background: var(--color-fd-card);
+  backdrop-filter: none;
+}
+figure.shiki > div:first-child:has(> button)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 100%;
+  inline-size: 1.25rem;
+  background: linear-gradient(to right, transparent, var(--color-fd-card));
+  pointer-events: none;
+}
+/* Wide data tables scroll inside their frame instead of crushing numbers into one-word columns. */
+@media (max-width: 640px) {
+  .prose table:has(th:nth-child(4)) {
+    min-inline-size: 34rem;
+  }
 }

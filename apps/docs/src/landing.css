@@ -75,7 +75,12 @@
   --gutter: clamp(1rem, 0.4rem + 2.6vw, 2.5rem);
   --pad: clamp(1.25rem, 0.6rem + 2.4vw, 2.5rem);
   --section-pad: clamp(4.5rem, 2.5rem + 6vw, 8.5rem);
+  /* Three radii: strips and nested surfaces, cards, and feature frames. */
+  --radius-sm: 6px;
   --radius: 10px;
+  --radius-lg: 16px;
+  /* Height of a panel's folder tab, which sits above the panel's box. */
+  --tab-h: 1.75rem;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -492,14 +497,15 @@ body:has(.sw) {
 .sw-window {
   position: relative;
   padding: 0.5rem;
-  border-radius: calc(var(--radius) + 6px);
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 
 /* Phase strip: four cells across the frame, the current one lit. */
 .sw-phases {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  /* 4, then 2 by 2, then 1: never three steps with one left over. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
   margin-inline: var(--pad);
 }
@@ -1015,7 +1021,8 @@ body:has(.sw) {
 .sw-bento {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
-  gap: 1.75rem 1rem;
+  /* Row gap clears the next row's folder tab, so tabs never touch a caption. */
+  gap: calc(1.75rem + var(--tab-h)) 1rem;
 }
 .sw-panel {
   display: grid;
@@ -1321,7 +1328,7 @@ body:has(.sw) {
   display: grid;
   gap: 1.5rem;
   padding: clamp(1.25rem, 0.75rem + 2vw, 2.5rem);
-  border-radius: calc(var(--radius) + 6px);
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 .sw-race-head {
@@ -1473,7 +1480,7 @@ body:has(.sw) {
 .sw-auto {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: 1.75rem 1rem;
+  gap: calc(1.75rem + var(--tab-h)) 1rem;
   align-items: start;
 }
 .sw-keys-tabs,
@@ -1500,6 +1507,10 @@ body:has(.sw) {
   justify-content: space-between;
   gap: 1rem;
   min-block-size: 2.75rem;
+}
+.sw-keylist li > :first-child {
+  flex: 1 0 auto;
+  max-inline-size: 60%;
 }
 /* Alternate rows step in tone so the eye tracks across without rules. */
 .sw-keylist li:nth-child(odd) {
@@ -1800,7 +1811,8 @@ body:has(.sw) {
   overflow-wrap: anywhere;
 }
 .sw-install {
-  flex: 1 1 20rem;
+  /* Wide enough for the npm, Bun and Homebrew commands on one line. */
+  flex: 1 1 26rem;
   display: grid;
   gap: 0.75rem;
   padding: 1.25rem;
@@ -2101,6 +2113,16 @@ body:has(.sw) {
 }
 
 /* ── Narrow screens ─────────────────────────────────────────────────── */
+@media (max-width: 1023px) {
+  .sw-phases {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .sw-phases {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 760px) {
   .sw-top-nav {
     display: none;
@@ -2113,6 +2135,26 @@ body:has(.sw) {
   }
   .sw-rules :is(th, td):nth-child(2) {
     display: none;
+  }
+  /* Give the rule text the width; the result badge may break before a flag. */
+  .sw-rules :is(th, td) {
+    padding-inline: 0.75rem;
+  }
+  .sw-rules td:first-child {
+    padding-inline-start: 2.1rem;
+  }
+  .sw-rules-box {
+    inset-inline-start: 0.75rem;
+  }
+  /* The rule column takes the spare width; the result column shrinks to its badge. */
+  .sw-rules :is(th, td):first-child {
+    inline-size: 100%;
+  }
+  .sw-rules-result {
+    white-space: normal;
+  }
+  .sw-rules-word {
+    white-space: nowrap;
   }
   .qd-row label {
     grid-template-columns: 1.25rem minmax(0, 1fr) auto;
@@ -2163,7 +2205,7 @@ body:has(.sw) {
   margin: 0;
   padding: clamp(1rem, 0.6rem + 1vw, 1.5rem) clamp(1rem, 0.6rem + 1vw, 1.5rem) 0;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent),
@@ -2310,7 +2352,7 @@ body:has(.sw) {
   margin-inline: var(--pad);
   padding: clamp(1.25rem, 1rem + 1vw, 2rem);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   background:
     radial-gradient(
         circle at 1px 1px,
@@ -2365,7 +2407,7 @@ body:has(.sw) {
   min-block-size: 100%;
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   background: var(--bg-raise);
   color: var(--text-soft);
   font-size: 0.875rem;
@@ -2452,7 +2494,7 @@ body:has(.sw) {
   margin: 0;
   padding: clamp(1.1rem, 0.9rem + 1vw, 1.5rem);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--radius-lg);
   background: var(--bg-raise);
 }
 .integration-card-wide {

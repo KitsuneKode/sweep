@@ -12,7 +12,20 @@ configured in `components.json`. Update one with
 `bunx --bun shadcn@latest add https://www.fluidfunctionalism.com/r/base/<name>.json --diff`.
 Fonts are vendored locally in `public/fonts`: Geist for interface and prose,
 Geist Mono for terminal fragments and code. The SIL Open Font License is included
-beside the font files.
+beside the font files. Both are subset to Latin, punctuation, arrows, box drawing
+and geometric shapes (about 40 KiB each instead of 70 KiB); glyphs outside that
+set fall back to the system font. To regenerate from the upstream variable fonts
+(repeat for `GeistMono-Variable.woff2`):
+
+```sh
+pyftsubset Geist-Variable.woff2 --flavor=woff2 --layout-features='*' \
+  --unicodes='U+0000-017F,U+0192,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2190-21FF,U+2212,U+2215,U+2500-257F,U+25A0-25FF' \
+  --output-file=public/fonts/Geist-Variable.woff2
+```
+
+On Vercel, `/fonts/**` is cached for 30 days and the social image, favicon and
+terminal captures for a day or a week, each with background revalidation (see
+`publicFileCache` in `vite.config.ts`). Hashed `/assets/**` stay immutable.
 
 From the repository root:
 

@@ -16,7 +16,7 @@ import {
   Workflow,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { InputCopy } from "@/components/ui/input-copy";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";
 import {
@@ -535,7 +535,15 @@ function Refuses() {
                   </td>
                   <td>{scope}</td>
                   <td>
-                    <span className="sw-rules-result">{result}</span>
+                    <span className="sw-rules-result">
+                      {/* Words may wrap at phone width; a flag never splits at its hyphens. */}
+                      {result.split(" ").map((word, index) => (
+                        <Fragment key={word}>
+                          {index > 0 ? " " : null}
+                          <span className="sw-rules-word">{word}</span>
+                        </Fragment>
+                      ))}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -805,7 +813,7 @@ function Keys() {
 }
 
 /** "↑ ↓ or j k" → keycaps for keys, plain text for words like "or". */
-const KEY_TOKEN = /^(?:[↑↓/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Ctrl[-+].+)$/;
+const KEY_TOKEN = /^(?:[↑↓←→/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Home|End|PageUp|PageDown|Ctrl\+.+)$/;
 function KeyCombo({ keys }: { keys: string }) {
   return (
     <span className="sw-combo">
@@ -847,7 +855,7 @@ function Automation() {
             </TabsList>
             {AUTOMATION.map((step) => (
               <TabPanel key={step.id} value={step.id} className="sw-auto-panel">
-                <pre>
+                <pre tabIndex={0} role="region" aria-label={`${step.label} command`}>
                   <code>
                     <span className="sw-prompt">$ </span>
                     {step.command}

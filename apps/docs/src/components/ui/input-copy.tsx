@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useRef, useState, type HTMLAttributes } from "react";
+import { forwardRef, Fragment, useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 import { useIcons } from "@/lib/icon-context";
 
@@ -60,8 +60,17 @@ const InputCopy = forwardRef<HTMLDivElement, InputCopyProps>(
         onClick={copy}
       >
         {align === "left" ? <Icon className="size-4 shrink-0" aria-hidden="true" /> : null}
-        <span className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-xs sm:text-sm">
-          {value}
+        <span className="min-w-0 flex-1 text-xs sm:text-sm">
+          {/* Wrap between words only, so a flag like --dry-run never splits at a
+              hyphen; a URL too long for any line may still break. */}
+          {value.split(" ").map((word, index) => (
+            <Fragment key={`${word}-${index}`}>
+              {index > 0 ? " " : null}
+              <span className={word.length > 24 ? "[overflow-wrap:anywhere]" : "whitespace-nowrap"}>
+                {word}
+              </span>
+            </Fragment>
+          ))}
         </span>
         {align === "right" ? <Icon className="size-4 shrink-0" aria-hidden="true" /> : null}
         {variant === "button" ? (

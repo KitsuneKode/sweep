@@ -76,7 +76,7 @@ const TabsList = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
         ref={ref}
         role="tablist"
         className={cn(
-          "flex w-fit max-w-full gap-1 overflow-x-auto rounded-xl bg-[var(--surface-2)] p-1 shadow-[inset_0_0_0_1px_var(--line)]",
+          "flex w-fit max-w-full flex-wrap gap-1 rounded-xl bg-[var(--surface-2)] p-1 shadow-[inset_0_0_0_1px_var(--line)]",
           className,
         )}
         onKeyDown={onKeyDown}
