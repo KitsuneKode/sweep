@@ -114,6 +114,37 @@ def candidate_states(artifacts: list[Path]) -> dict[Path, frozenset[str] | None]
             states[artifact] = None
     return states
 
+def describe_state_difference(
+    before: dict[Path, frozenset[str] | None],
+    after: dict[Path, frozenset[str] | None],
+    limit: int = 12,
+) -> str:
+    differences: list[str] = []
+    for artifact in sorted(before):
+        old = before[artifact]
+        new = after.get(artifact)
+        if old == new:
+            continue
+        if old is None:
+            differences.append(f"{artifact}: candidate root reappeared")
+        elif new is None:
+            differences.append(f"{artifact}: candidate root removed")
+        else:
+            removed = sorted(old - new)
+            added = sorted(new - old)
+            parts = []
+            if removed:
+                parts.append("removed entries " + ",".join(removed[:4]) + ("..." if len(removed) > 4 else ""))
+            if added:
+                parts.append("added entries " + ",".join(added[:4]) + ("..." if len(added) > 4 else ""))
+            differences.append(f"{artifact}: {'; '.join(parts)}")
+        if len(differences) >= limit:
+            break
+    if not differences:
+        return "no candidate-content difference"
+    suffix = "" if len(differences) < limit else "; ..."
+    return "; ".join(differences) + suffix
+
 def posix_process_rows() -> list[tuple[int, int, str]]:
     output = subprocess.check_output(
         ["ps", "-eo", "pid=,ppid=,comm="],
@@ -357,7 +388,10 @@ def run_one(engine: str) -> None:
         # new work. For JS the root-count stability and incomplete journal are
         # the meaningful post-kill assertions.
         if later != at_kill or (engine == "rust" and later_state != paused_state):
-            raise RuntimeError(f"{engine}: deletion continued after host death ({at_kill} -> {later} candidate artifacts)")
+            difference = describe_state_difference(paused_state, later_state)
+            raise RuntimeError(
+                f"{engine}: deletion continued after host death ({at_kill} -> {later} candidate artifacts); {difference}"
+            )
         journals = sorted((config / "journals").glob("*.jsonl"))
         if len(journals) != 1:
             raise RuntimeError(f"{engine}: expected one journal, got {journals}")
