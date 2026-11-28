@@ -257,7 +257,7 @@ export async function runSweepUiStreaming(
         const { root, activeMs } = activity.forArtifact(entry.path);
         const found: ScanCandidate = {
           ...candidateFromEntry(entry),
-          projectRoot: root,
+          ...(root === undefined ? {} : { projectRoot: root }),
           ...(activeMs === undefined ? {} : { projectActiveMs: Math.floor(activeMs) }),
         };
         const cached = sized ? undefined : cachedBytes(sizeCache, found);

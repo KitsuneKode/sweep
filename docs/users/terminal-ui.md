@@ -59,7 +59,8 @@ queued items outside that view.
 
 `sweep ui` opens on your projects, not on a wall of folders. Each row is one
 project (a git work tree, or the nearest folder with a manifest; never your home
-folder), grouped into **Finished worktrees**, **Idle 30+ days**, **Worked on
+folder — loose artifacts directly under home remain visible in the full view
+with `b`), grouped into **Finished worktrees**, **Idle 30+ days**, **Worked on
 recently**, and **No activity found** (projects whose activity could not be
 proven), biggest first. Unknown-activity projects show `?` for idle time and
 are never queued by `i`. The line at the top says how much you can reclaim, how

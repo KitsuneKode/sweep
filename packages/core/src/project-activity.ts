@@ -91,8 +91,11 @@ const FUTURE_TOLERANCE_MS = 60_000;
 export type ProjectActivityConfidence = "proven" | "unknown";
 
 export interface ProjectActivity {
-  /** The folder treated as the project. */
-  root: string;
+  /**
+   * The folder treated as the project, or `undefined` when an artifact sits
+   * directly under `$HOME` with no project marker below home.
+   */
+  root: string | undefined;
   /**
    * Newest provable human-activity signal, epoch ms; undefined when activity
    * cannot be proven (unknown confidence).
@@ -162,7 +165,15 @@ function gitDir(root: string): { path: string | undefined; unreadable: boolean }
     const line = readFileSync(dotGit, "utf8").split("\n")[0] ?? "";
     const target = line.startsWith("gitdir:") ? line.slice(7).trim() : "";
     if (!target) return { path: undefined, unreadable: true };
-    return { path: isAbsolute(target) ? target : resolve(root, target), unreadable: false };
+    const resolved = isAbsolute(target) ? target : resolve(root, target);
+    // Validate the resolved gitdir target in its own try/catch so a missing or
+    // non-directory target never triggers the outer isMissingError fallback.
+    try {
+      if (!statSync(resolved).isDirectory()) return { path: undefined, unreadable: true };
+    } catch {
+      return { path: undefined, unreadable: true };
+    }
+    return { path: resolved, unreadable: false };
   } catch (error) {
     if (isMissingError(error)) return { path: undefined, unreadable: false };
     return { path: undefined, unreadable: true };
@@ -211,8 +222,14 @@ export class ProjectActivityIndex {
     const cached = this.byPath.get(artifactPath);
     if (cached) return cached;
     const start = dirname(artifactPath);
-    const root = this.workTree(start) ?? this.projectRoot(start) ?? start;
-    const { activeMs, confidence } = this.projectActivity(root);
+    const root =
+      this.workTree(start) ??
+      this.projectRoot(start) ??
+      (isSameDir(start, this.home) ? undefined : start);
+    const { activeMs, confidence } =
+      root === undefined
+        ? { activeMs: undefined, confidence: "unknown" as const }
+        : this.projectActivity(root);
     const found: ProjectActivity = { root, activeMs, confidence };
     this.byPath.set(artifactPath, found);
     return found;
@@ -282,7 +299,9 @@ export class ProjectActivityIndex {
       if (newest === undefined || value > newest) newest = value;
     };
 
-    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+    const queue: Array<{ dir: string; depth: number; dev?: number; ino?: number }> = [
+      { dir: root, depth: 0 },
+    ];
     let cursor = 0;
     let dirsVisited = 0;
     let entriesVisited = 0;
@@ -300,6 +319,20 @@ export class ProjectActivityIndex {
       // caps stop reading a huge directory early.
       let dir;
       try {
+        // Queued child dirs can be swapped for a symlink or a different directory
+        // after queueing; revalidate dev/ino with lstatSync right before opendirSync.
+        if (current.depth > 0) {
+          const currentStat = lstatSync(current.dir);
+          if (
+            currentStat.isSymbolicLink() ||
+            !currentStat.isDirectory() ||
+            currentStat.dev !== current.dev ||
+            currentStat.ino !== current.ino
+          ) {
+            complete = false;
+            continue;
+          }
+        }
         dir = opendirSync(current.dir);
       } catch {
         complete = false;
@@ -357,7 +390,12 @@ export class ProjectActivityIndex {
             if (current.depth >= this.maxDepth) {
               complete = false;
             } else {
-              queue.push({ dir: childPath, depth: current.depth + 1 });
+              queue.push({
+                dir: childPath,
+                depth: current.depth + 1,
+                dev: stat.dev,
+                ino: stat.ino,
+              });
             }
           }
         }
