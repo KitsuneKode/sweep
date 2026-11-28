@@ -1,4 +1,4 @@
-import { gitTrackedPaths } from "@kitsunekode/sweep-core/git-tracked";
+import { gitTrackedPathsAsync } from "@kitsunekode/sweep-core/git-tracked";
 import { classifyEntry, restrictSelectionToIdle } from "@kitsunekode/sweep-core/planner";
 import { assertPlanResources } from "@kitsunekode/sweep-core/plan";
 import { noteApplyBackendEntered, noteApplyReportTrusted } from "../apply-lifecycle.js";
@@ -652,7 +652,7 @@ export async function executePlanDeletion(
   {
     const selectedIds = new Set(plan.selectedCandidateIds);
     const queued = plan.candidates.filter((candidate) => selectedIds.has(candidate.id));
-    const { tracked, unknown, containsGitRepo } = gitTrackedPaths(
+    const { tracked, unknown, containsGitRepo } = await gitTrackedPathsAsync(
       queued.map((candidate) => candidate.path),
     );
     if (tracked.size > 0) {

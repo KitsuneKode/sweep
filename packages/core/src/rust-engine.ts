@@ -394,7 +394,9 @@ function engineUseError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-/** Run `--capabilities` on the bound engine; undefined when it cannot answer. */
+const capabilitiesCache = new Map<string, Record<string, unknown> | undefined>();
+
+/** Run `--capabilities` on the bound engine (cached per verified identity); undefined when it cannot answer. */
 export function readRustEngineCapabilities(): Record<string, unknown> | undefined {
   let engine: AcquiredRustEngine;
   try {
@@ -402,21 +404,29 @@ export function readRustEngineCapabilities(): Record<string, unknown> | undefine
   } catch {
     return undefined;
   }
+  const cacheKey = `${engine.identity.path}\0${engine.identity.sha256}`;
+  if (capabilitiesCache.has(cacheKey)) {
+    return capabilitiesCache.get(cacheKey);
+  }
   const result = spawnSync(engine.identity.path, ["--capabilities"], {
     encoding: "utf8",
     timeout: 1000,
     killSignal: "SIGKILL",
     maxBuffer: 4096,
   });
-  if (result.error || result.status !== 0) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(result.stdout);
-    return typeof parsed === "object" && parsed !== null
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
+  let parsedCaps: Record<string, unknown> | undefined;
+  if (!result.error && result.status === 0) {
+    try {
+      const parsed: unknown = JSON.parse(result.stdout);
+      if (typeof parsed === "object" && parsed !== null) {
+        parsedCaps = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Malformed output stays undefined.
+    }
   }
+  capabilitiesCache.set(cacheKey, parsedCaps);
+  return parsedCaps;
 }
 
 /** @internal Test seam: forget bound engines and the cached probe. */
@@ -424,6 +434,7 @@ export function resetRustEngineBindingsForTest(): void {
   const state = sharedEngineState();
   state.bindings.clear();
   state.availability = undefined;
+  capabilitiesCache.clear();
 }
 
 interface RunEngineOptions {
@@ -727,7 +738,11 @@ export async function scanToPlanViaRust(
   });
 
   if (!wantsStream) {
-    const scan = runEngineAsync(["scan", absoluteTarget], stdin, undefined, {
+    const canScanGitTracked = readRustEngineCapabilities()?.scanGitTracked === true;
+    const scanArgs = canScanGitTracked
+      ? ["scan", absoluteTarget, "--with-git-tracked"]
+      : ["scan", absoluteTarget];
+    const scan = runEngineAsync(scanArgs, stdin, undefined, {
       signal: options.signal,
     });
     // Compile the plan validator while the subprocess scans - the cold AJV
@@ -747,10 +762,10 @@ export async function scanToPlanViaRust(
     // workspace stubs and symlink aliases and recomputes the selection set.
     // The engine's one-shot plan does none of that - run the same pass here
     // so `--engine rust` and streamed/JS plans select identical ids.
-    const enriched = await applyPlanInsights(
-      validatePlan(parsed),
-      options.signal ? { signal: options.signal } : undefined,
-    );
+    const enriched = await applyPlanInsights(validatePlan(parsed), {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(canScanGitTracked ? { skipGitTracked: true } : {}),
+    });
     if (options.signal?.aborted) throw new GuardrailError("Scan interrupted", 1);
     return enriched;
   }

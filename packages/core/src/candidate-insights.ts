@@ -88,7 +88,10 @@ function markSymlinkAliases(candidates: ScanCandidate[]): ScanCandidate[] {
     return patchCandidate(candidate, {
       reasons: uniqueReasons([...candidate.reasons, SYMLINK_ALIAS_REASON]),
       selectedByDefault: false,
-      riskTier: "caution",
+      riskTier:
+        candidate.riskTier === "blocked" || candidate.riskTier === "dangerous"
+          ? candidate.riskTier
+          : "caution",
     });
   });
 }

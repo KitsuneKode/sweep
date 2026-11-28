@@ -48,7 +48,7 @@ const MAX_SPLIT_BITMAP_BITS: usize = 500_000;
 const MAX_PATH_BYTES: usize = 64 * 1024;
 const POINTER_MAX_BYTES: u64 = 4096;
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_WORKERS: usize = 8;
+const MAX_WORKERS: usize = 16;
 
 const MAX_NESTED_GIT_DIRS: usize = 100_000;
 const MAX_NESTED_GIT_ENTRIES: usize = 1_000_000;
@@ -78,17 +78,41 @@ pub struct TrackedPaths {
 /// `paths` are absolute. Paths outside any git repository with no nested `.git`
 /// appear in none of the sets.
 pub fn tracked_paths(paths: &[PathBuf]) -> TrackedPaths {
-    tracked_paths_with_path(
+    tracked_paths_with_path_and_hints(
         paths,
         std::env::var_os("PATH").as_deref(),
         std::env::var_os("PATHEXT").as_deref(),
+        None,
     )
 }
 
+/// Classify `paths` while reusing precomputed nested-`.git` scan outcomes when available.
+pub fn tracked_paths_with_hints(
+    paths: &[PathBuf],
+    nested_hints: &HashMap<PathBuf, NestedGitStatus>,
+) -> TrackedPaths {
+    tracked_paths_with_path_and_hints(
+        paths,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+        Some(nested_hints),
+    )
+}
+
+#[cfg(test)]
 fn tracked_paths_with_path(
     paths: &[PathBuf],
     path_env: Option<&OsStr>,
     pathext_env: Option<&OsStr>,
+) -> TrackedPaths {
+    tracked_paths_with_path_and_hints(paths, path_env, pathext_env, None)
+}
+
+fn tracked_paths_with_path_and_hints(
+    paths: &[PathBuf],
+    path_env: Option<&OsStr>,
+    pathext_env: Option<&OsStr>,
+    nested_hints: Option<&HashMap<PathBuf, NestedGitStatus>>,
 ) -> TrackedPaths {
     let mut by_root: HashMap<PathBuf, Vec<&PathBuf>> = HashMap::new();
     let mut root_cache: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
@@ -159,7 +183,10 @@ fn tracked_paths_with_path(
                     let Some(&dir) = dir_candidates.get(index) else {
                         break;
                     };
-                    match contains_nested_git_dir(dir) {
+                    let status = nested_hints
+                        .and_then(|hints| hints.get(dir).copied())
+                        .unwrap_or_else(|| contains_nested_git_dir(dir));
+                    match status {
                         NestedGitStatus::Found => {
                             let mut guard = result
                                 .lock()
@@ -217,7 +244,7 @@ fn is_dot_git_name(name: &OsStr) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NestedGitStatus {
+pub enum NestedGitStatus {
     Found,
     NotFound,
     Unknown,
@@ -793,7 +820,9 @@ fn read_native_repo_config(gitdir: &Path) -> Result<NativeRepoConfig, IndexError
     Ok(NativeRepoConfig {
         hash_len,
         rules: FoldingRules {
-            ignore_case: ignore_case.unwrap_or(false),
+            // Case-insensitive filesystems treat DIST and dist identically even when
+            // core.ignorecase is omitted from .git/config.
+            ignore_case: ignore_case.unwrap_or(cfg!(any(target_os = "macos", windows))),
             precompose_unicode: precompose_unicode.unwrap_or(false) || cfg!(target_os = "macos"),
         },
         worktree_config: has_worktree_config,
@@ -1486,7 +1515,7 @@ fn read_git_folding_config(git_binary: &Path, root: &Path) -> Option<FoldingRule
     if !stdout.is_empty() && !stdout.ends_with(b"\0") {
         return None;
     }
-    let mut ignore_case = false;
+    let mut ignore_case = cfg!(any(target_os = "macos", windows));
     let mut precompose_unicode = false;
     for entry in stdout.split(|&byte| byte == 0).filter(|e| !e.is_empty()) {
         let (key, val) = match entry.iter().position(|&b| b == b'\n') {
@@ -3217,6 +3246,67 @@ mod tests {
             tracked_paths_with_path(std::slice::from_ref(&cand2), Some(OsStr::new("")), None);
         assert!(res2.tracked.is_empty());
         assert!(res2.unknown.contains(&cand2));
+        Ok(())
+    }
+
+    #[test]
+    fn tracked_paths_with_hints_uses_precomputed_status() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let clean = dir.path().join("clean").join("node_modules");
+        let hinted_found = dir.path().join("hinted").join("node_modules");
+        let unhinted_dirty = dir.path().join("unhinted").join("node_modules");
+        std::fs::create_dir_all(&clean)?;
+        std::fs::create_dir_all(&hinted_found)?;
+        std::fs::create_dir_all(unhinted_dirty.join("sub").join(".git"))?;
+
+        let mut hints = HashMap::new();
+        hints.insert(clean.clone(), NestedGitStatus::NotFound);
+        hints.insert(hinted_found.clone(), NestedGitStatus::Found);
+
+        let result = tracked_paths_with_hints(
+            &[clean.clone(), hinted_found.clone(), unhinted_dirty.clone()],
+            &hints,
+        );
+        assert!(!result.contains_git_repo.contains(&clean));
+        assert!(result.contains_git_repo.contains(&hinted_found));
+        assert!(result.contains_git_repo.contains(&unhinted_dirty));
+        Ok(())
+    }
+
+    #[test]
+    fn native_config_ignorecase_defaults_to_platform_and_honors_explicit_false(
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let unset_repo = dir.path().join("unset");
+        std::fs::create_dir_all(unset_repo.join(".git"))?;
+        std::fs::write(
+            unset_repo.join(".git").join("HEAD"),
+            b"ref: refs/heads/main\n",
+        )?;
+        std::fs::write(
+            unset_repo.join(".git").join("config"),
+            b"[core]\n\trepositoryformatversion = 0\n",
+        )?;
+        let unset_cfg = read_native_repo_config(&unset_repo.join(".git"))
+            .unwrap_or_else(|err| panic!("unexpected config err: {err:?}"));
+        assert_eq!(
+            unset_cfg.rules.ignore_case,
+            cfg!(any(target_os = "macos", windows))
+        );
+
+        let explicit_false = dir.path().join("explicit-false");
+        std::fs::create_dir_all(explicit_false.join(".git"))?;
+        std::fs::write(
+            explicit_false.join(".git").join("HEAD"),
+            b"ref: refs/heads/main\n",
+        )?;
+        std::fs::write(
+            explicit_false.join(".git").join("config"),
+            b"[core]\n\trepositoryformatversion = 0\n\tignorecase = false\n",
+        )?;
+        let false_cfg = read_native_repo_config(&explicit_false.join(".git"))
+            .unwrap_or_else(|err| panic!("unexpected config err: {err:?}"));
+        assert!(!false_cfg.rules.ignore_case);
         Ok(())
     }
 }

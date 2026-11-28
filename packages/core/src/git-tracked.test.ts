@@ -24,13 +24,19 @@ import {
   gitEnv,
   gitSafeArgs,
   gitTrackedPaths,
+  gitTrackedPathsAsync,
   gitTrackedPathsViaEngine,
+  gitTrackedPathsViaEngineAsync,
   gitTrackedPathsViaGit,
+  gitTrackedPathsViaGitAsync,
   normalizeWinCanonical,
   sameRepoRoot,
   scanCandidateForDotGit,
 } from "./git-tracked.js";
+import { DEFAULT_CONFIG } from "./config.js";
+import { scanToPlan } from "./engine.js";
 import { isRustEngineAvailable } from "./rust-engine.js";
+import { getScanNestedGitHints, scan } from "./scanner.js";
 
 // Fake engines in this file are `#!` scripts, which need the development opt-in.
 const previousScriptEngineOptIn = process.env.SWEEP_ALLOW_SCRIPT_ENGINE;
@@ -1108,6 +1114,120 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
       rmSync(altWorktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test("async multi-repo queries and scan nested-.git hints preserve parity and catch gitignored nested repos", async () => {
+    const multi = mkdtempSync(join(tmpdir(), "sweep-multi-repo-"));
+    try {
+      const candidates: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        mkdirSync(repo, { recursive: true });
+        spawnSync("git", ["-C", repo, "init", "-q"], { env: gitEnv() });
+        writeFileSync(join(repo, ".gitignore"), "node_modules\ntarget\n");
+        writeFileSync(join(repo, "package.json"), "{}\n");
+        writeFileSync(join(repo, "Cargo.toml"), '[package]\nname="x"\nversion="0.1.0"\n');
+        const dist = join(repo, ".turbo");
+        const nm = join(repo, "node_modules");
+        const target = join(repo, "target");
+        mkdirSync(join(dist), { recursive: true });
+        mkdirSync(join(nm, "pkg"), { recursive: true });
+        mkdirSync(join(target), { recursive: true });
+        writeFileSync(join(dist, "tracked.js"), "1\n");
+        writeFileSync(join(nm, "pkg", "index.js"), "1\n");
+        writeFileSync(join(target, "out.bin"), "1\n");
+        if (i % 2 === 0) {
+          mkdirSync(join(nm, "nested-repo", ".git"), { recursive: true });
+        }
+        spawnSync(
+          "git",
+          ["-C", repo, "add", ".gitignore", "package.json", "Cargo.toml", ".turbo/tracked.js"],
+          {
+            env: gitEnv(),
+          },
+        );
+        spawnSync(
+          "git",
+          [
+            "-C",
+            repo,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "init",
+          ],
+          { env: gitEnv() },
+        );
+        candidates.push(dist, nm, target);
+      }
+
+      const scanResult = await scan(multi, DEFAULT_CONFIG);
+      const hints = getScanNestedGitHints(scanResult);
+      expect(hints).toBeDefined();
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        expect(hints?.get(join(repo, ".turbo"))).toBe("not_found");
+        expect(hints?.get(join(repo, "target"))).toBe("not_found");
+        expect(hints?.get(join(repo, "node_modules"))).toBe(i % 2 === 0 ? "found" : "not_found");
+      }
+
+      const syncGit = gitTrackedPathsViaGit(candidates);
+      const asyncGit = await gitTrackedPathsViaGitAsync(candidates, { nestedGitHints: hints });
+      expect(asyncGit).toEqual(syncGit);
+
+      const asyncRes = await gitTrackedPathsAsync(candidates, { nestedGitHints: hints });
+      expect(asyncRes).toEqual(syncGit);
+
+      if (isRustEngineAvailable()) {
+        const asyncEngine = await gitTrackedPathsViaEngineAsync(candidates, {
+          nestedGitHints: hints,
+        });
+        expect(asyncEngine).toEqual(syncGit);
+      }
+
+      const { plan } = await scanToPlan(multi, DEFAULT_CONFIG);
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        const byPath = new Map(plan.candidates.map((c) => [c.path, c]));
+        expect(byPath.get(join(repo, ".turbo"))?.riskTier).toBe("blocked");
+        expect(byPath.get(join(repo, "target"))?.riskTier).toBe("safe");
+        const nmCand = byPath.get(join(repo, "node_modules"))!;
+        if (i % 2 === 0) {
+          expect(nmCand.riskTier).toBe("dangerous");
+          expect(nmCand.reasons).toContain("contains-git-repository");
+        } else {
+          expect(nmCand.riskTier).toBe("safe");
+        }
+      }
+    } finally {
+      rmSync(multi, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test("readGitFoldingConfig honors explicit core.ignorecase=false and falls back to platform default when absent", () => {
+    write("Dist/file.js", "tracked\n");
+    git("add", "Dist/file.js");
+    git("commit", "-qm", "uppercase dist");
+    git("config", "--unset-all", "core.ignorecase");
+    // Unset core.ignorecase on macOS/Windows defaults ignoreCase=true, on Linux defaults false.
+    const distLower = join(root, "dist");
+    mkdirSync(distLower, { recursive: true });
+    const unsetRes = gitTrackedPathsViaGit([distLower]);
+    if (process.platform === "darwin" || process.platform === "win32") {
+      expect(unsetRes.tracked).toEqual(new Set([distLower]));
+    } else {
+      expect(unsetRes.tracked).toEqual(new Set());
+    }
+    git("config", "core.ignorecase", "false");
+    const explicitFalseRes = gitTrackedPathsViaGit([distLower]);
+    if (distLower !== join(root, "Dist")) {
+      expect(explicitFalseRes.tracked).toEqual(new Set());
     }
   });
 });

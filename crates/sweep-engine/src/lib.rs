@@ -19,12 +19,15 @@ use sweep_types::{
     SelectionPolicy, SweepConfig, PROTOCOL_VERSION,
 };
 
-/// Options controlling scan behavior (exact sizing, progressive hooks).
+/// Options controlling scan behavior (exact sizing, progressive hooks, tracked checks).
 #[derive(Default)]
 pub struct ScanOptions<'a> {
     pub exact: bool,
     pub hooks: ScanHooks<'a>,
     pub limits: sweep_types::ScanLimits,
+    /// When true, classify non-blocked candidates for git-tracked files and nested `.git`
+    /// repositories in-process, reusing `.git` observations from directory sizing.
+    pub git_tracked: bool,
 }
 
 /// `(scanned_dirs, found, skipped_dirs, current_dir)` - aligned with the
@@ -233,7 +236,22 @@ pub fn scan_to_plan_with_config(
     if let Some(message) = budget.error() {
         return Err(EngineError::ResourceLimit { message });
     }
-    let candidates: Vec<ScanCandidate> = entries
+    let nested_hints: HashMap<std::path::PathBuf, git_index::NestedGitStatus> = entries
+        .iter()
+        .filter_map(|entry| {
+            let status = match (entry.entry_type, entry.nested_git) {
+                (sweep_fs::WalkEntryType::Directory, Some(true)) => {
+                    git_index::NestedGitStatus::Found
+                }
+                (sweep_fs::WalkEntryType::Directory, Some(false)) => {
+                    git_index::NestedGitStatus::NotFound
+                }
+                _ => return None,
+            };
+            Some((std::path::PathBuf::from(entry.path.as_str()), status))
+        })
+        .collect();
+    let mut candidates: Vec<ScanCandidate> = entries
         .into_iter()
         .map(|entry| {
             to_candidate(
@@ -247,6 +265,9 @@ pub fn scan_to_plan_with_config(
             )
         })
         .collect();
+    if options.git_tracked {
+        apply_git_tracked_blocking(&mut candidates, &nested_hints);
+    }
 
     let has_partial_candidate = candidates
         .iter()
@@ -272,8 +293,8 @@ type OnSized<'a> = dyn Fn(ScanCandidate) + Sync + 'a;
 
 /// Shared state between the sizer dispatcher and its scoped worker threads.
 struct SizerShared<'a> {
-    /// path -> resolved size; authoritative for the final plan's sizes.
-    results: Mutex<HashMap<String, sweep_fs::SubtreeSize>>,
+    /// path -> resolved size + nested-`.git` hint; authoritative for the final plan's sizes.
+    results: Mutex<HashMap<String, (sweep_fs::SubtreeSize, Option<bool>)>>,
     emit_sized: Option<&'a OnSized<'a>>,
 }
 
@@ -286,7 +307,7 @@ fn record_sized(shared: &SizerShared, entry: &WalkEntry, size: sweep_fs::Subtree
         .results
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(entry.path.as_str().to_owned(), size);
+        .insert(entry.path.as_str().to_owned(), (size, entry.nested_git));
     if let Some(emit) = shared.emit_sized {
         emit(to_candidate(entry, size, true));
     }
@@ -299,16 +320,72 @@ fn apply_progressive_sizes(
 ) -> Result<(), EngineError> {
     let mut results = shared.results.lock().unwrap_or_else(|p| p.into_inner());
     for entry in entries {
-        let size = results
-            .remove(entry.path.as_str())
-            .ok_or_else(|| EngineError::InvalidPlan {
-                message: format!("sizer did not report {}", entry.path),
-            })?;
+        let (size, nested_git) =
+            results
+                .remove(entry.path.as_str())
+                .ok_or_else(|| EngineError::InvalidPlan {
+                    message: format!("sizer did not report {}", entry.path),
+                })?;
         entry.estimated_bytes = size.bytes;
         entry.unique_bytes = size.unique_bytes;
         entry.bytes_known = size.complete;
+        entry.nested_git = nested_git;
     }
     Ok(())
+}
+
+fn push_unique_reason(reasons: &mut Vec<String>, reason: &str) {
+    if !reasons.iter().any(|existing| existing == reason) {
+        reasons.push(reason.to_owned());
+    }
+}
+
+/// Apply git-tracked, unknown-status, and nested-repository protections onto
+/// non-blocked candidates (mirrors JS `blockGitTracked`), reusing `.git`
+/// observations from sizing when complete.
+fn apply_git_tracked_blocking(
+    candidates: &mut [ScanCandidate],
+    nested_hints: &HashMap<std::path::PathBuf, git_index::NestedGitStatus>,
+) {
+    let checkable: Vec<std::path::PathBuf> = candidates
+        .iter()
+        .filter(|candidate| candidate.risk_tier != RiskTier::Blocked)
+        .map(|candidate| std::path::PathBuf::from(&candidate.entry.path))
+        .collect();
+    if checkable.is_empty() {
+        return;
+    }
+    let result = git_index::tracked_paths_with_hints(&checkable, nested_hints);
+    if result.tracked.is_empty() && result.unknown.is_empty() && result.contains_git_repo.is_empty()
+    {
+        return;
+    }
+    for candidate in candidates.iter_mut() {
+        if candidate.risk_tier == RiskTier::Blocked {
+            continue;
+        }
+        let path = std::path::Path::new(&candidate.entry.path);
+        let is_tracked = result.tracked.contains(path);
+        let is_unknown = result.unknown.contains(path);
+        let has_nested_repo = result.contains_git_repo.contains(path);
+        if !is_tracked && !is_unknown && !has_nested_repo {
+            continue;
+        }
+        if is_tracked {
+            push_unique_reason(&mut candidate.reasons, "git-tracked");
+            candidate.risk_tier = RiskTier::Blocked;
+        } else if is_unknown {
+            push_unique_reason(&mut candidate.reasons, "tracked-status-unknown");
+            candidate.risk_tier = RiskTier::Dangerous;
+        }
+        if has_nested_repo {
+            push_unique_reason(&mut candidate.reasons, "contains-git-repository");
+            if candidate.risk_tier != RiskTier::Blocked {
+                candidate.risk_tier = RiskTier::Dangerous;
+            }
+        }
+        candidate.selected_by_default = false;
+    }
 }
 
 /// Scan with protocol [`SweepConfig`] and selection policy from the JS bridge.
@@ -1077,5 +1154,101 @@ mod tests {
         .unwrap_or_else(|e| panic!("uncapped scan: {e}"));
         assert_eq!(uncapped.summary.unique_bytes_partial, None);
         assert_eq!(uncapped.summary.unique_total_bytes, Some(128));
+    }
+
+    #[test]
+    fn scan_with_git_tracked_blocks_tracked_and_flags_gitignored_nested_repo() {
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !git_ok {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let root = dir.path().join("workspace").join("repo");
+        std::fs::create_dir_all(root.join(".turbo")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::create_dir_all(root.join("target")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::create_dir_all(root.join("node_modules").join("nested-pkg").join(".git"))
+            .unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(root.join(".gitignore"), b"node_modules\ntarget\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(root.join("package.json"), b"{}\n").unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(
+            root.join("Cargo.toml"),
+            b"[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+        )
+        .unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(root.join(".turbo").join("app.js"), b"tracked\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        std::fs::write(root.join("target").join("app.bin"), b"build\n")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&[
+            "add",
+            ".gitignore",
+            "package.json",
+            "Cargo.toml",
+            ".turbo/app.js",
+        ]);
+        git(&["commit", "-qm", "init"]);
+
+        let root_utf8 = Utf8Path::from_path(&root).unwrap_or_else(|| panic!("utf8"));
+        let plan = scan_to_plan_with_config(
+            root_utf8,
+            &WalkConfig::default(),
+            &SelectionPolicy::default(),
+            ScanOptions {
+                git_tracked: true,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("scan with git_tracked: {e}"));
+
+        let by_name: HashMap<&str, &ScanCandidate> = plan
+            .candidates
+            .iter()
+            .map(|c| (c.entry.name.as_str(), c))
+            .collect();
+        let turbo = by_name
+            .get(".turbo")
+            .unwrap_or_else(|| panic!("missing .turbo candidate"));
+        assert_eq!(turbo.risk_tier, RiskTier::Blocked);
+        assert!(turbo.reasons.iter().any(|r| r == "git-tracked"));
+        assert!(!turbo.selected_by_default);
+
+        // Gitignored node_modules with a nested .git MUST still be flagged dangerous.
+        let nm = by_name
+            .get("node_modules")
+            .unwrap_or_else(|| panic!("missing node_modules candidate"));
+        assert_eq!(nm.risk_tier, RiskTier::Dangerous);
+        assert!(nm.reasons.iter().any(|r| r == "contains-git-repository"));
+        assert!(!nm.selected_by_default);
+
+        let target = by_name
+            .get("target")
+            .unwrap_or_else(|| panic!("missing target candidate"));
+        assert_eq!(target.risk_tier, RiskTier::Safe);
+        assert!(target.selected_by_default);
     }
 }

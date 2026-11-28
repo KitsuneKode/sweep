@@ -490,3 +490,109 @@ fn tracked_ignores_inherited_git_env_and_handles_nested_and_empty_index_gitfile(
     assert!(records.contains(&format!("U\t{}", broken_nm.display()).as_str()));
     assert!(!records.contains(&format!("T\t{}", broken_nm.display()).as_str()));
 }
+
+#[test]
+fn tracked_status_hints_and_scan_with_git_tracked_work_end_to_end() {
+    let has_git = std::process::Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_git {
+        return;
+    }
+
+    let root = tempdir().unwrap_or_else(|err| panic!("tempdir: {err}"));
+    let repo = root.path().join("workspace").join("repo");
+    std::fs::create_dir_all(repo.join(".turbo")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::create_dir_all(repo.join("node_modules").join("inner").join(".git"))
+        .unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::create_dir_all(repo.join("target")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    std::fs::write(repo.join(".gitignore"), b"node_modules\ntarget\n")
+        .unwrap_or_else(|e| panic!("write: {e}"));
+    std::fs::write(repo.join("package.json"), b"{}\n").unwrap_or_else(|e| panic!("write: {e}"));
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        b"[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap_or_else(|e| panic!("write: {e}"));
+    std::fs::write(repo.join(".turbo").join("out.js"), b"1\n")
+        .unwrap_or_else(|e| panic!("write: {e}"));
+
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .status()
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        assert!(st.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&[
+        "add",
+        ".gitignore",
+        "package.json",
+        "Cargo.toml",
+        ".turbo/out.js",
+    ]);
+    git(&["commit", "-qm", "init"]);
+
+    let hints_stdin = format!(
+        "N\t{}\0?\t{}\0F\t{}\0",
+        repo.join(".turbo").display(),
+        repo.join("node_modules").display(),
+        repo.join("target").display(),
+    );
+    let hints_out = Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|e| panic!("cargo_bin: {e}"))
+        .args(["tracked", "--status-hints"])
+        .write_stdin(hints_stdin.as_bytes())
+        .output()
+        .unwrap_or_else(|e| panic!("run tracked: {e}"));
+    assert!(hints_out.status.success());
+    let records: Vec<&str> = std::str::from_utf8(&hints_out.stdout)
+        .unwrap_or_else(|e| panic!("utf8: {e}"))
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(records.first().copied(), Some("SWEEP_TRACKED_V4"));
+    assert!(records.contains(&format!("T\t{}", repo.join(".turbo").display()).as_str()));
+    assert!(records.contains(&format!("R\t{}", repo.join("node_modules").display()).as_str()));
+    assert!(records.contains(&format!("R\t{}", repo.join("target").display()).as_str()));
+
+    let repo_str = repo.to_str().unwrap_or_else(|| panic!("utf8"));
+    let scan_out = Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|e| panic!("cargo_bin: {e}"))
+        .args(["scan", repo_str, "--with-git-tracked"])
+        .output()
+        .unwrap_or_else(|e| panic!("run scan: {e}"));
+    assert!(scan_out.status.success());
+    let plan: serde_json::Value =
+        serde_json::from_slice(&scan_out.stdout).unwrap_or_else(|e| panic!("json: {e}"));
+    let cands = plan["candidates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("candidates array"));
+    let turbo = cands
+        .iter()
+        .find(|c| c["name"] == ".turbo")
+        .unwrap_or_else(|| panic!(".turbo"));
+    assert_eq!(turbo["riskTier"], "blocked");
+    let nm = cands
+        .iter()
+        .find(|c| c["name"] == "node_modules")
+        .unwrap_or_else(|| panic!("node_modules"));
+    assert_eq!(nm["riskTier"], "dangerous");
+    assert!(nm["reasons"]
+        .as_array()
+        .unwrap_or_else(|| panic!("reasons array"))
+        .iter()
+        .any(|r| r == "contains-git-repository"));
+}
