@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) 1.4.2+ (matches `devEngines` in root `package.json`)
+- [Bun](https://bun.sh) 1.4.5+ (matches `devEngines` in root `package.json`)
 - Node.js ≥ 18 (preflight, `npm link`, and bounded JS enumeration under Bun)
 - Rust toolchain (via rustup - `rust-toolchain.toml` pins stable + rustfmt +
   clippy). Required, not optional: Turborepo runs `cargo metadata` while

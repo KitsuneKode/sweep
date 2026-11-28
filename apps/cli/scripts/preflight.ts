@@ -361,10 +361,11 @@ async function main(): Promise<void> {
       assert(first.startsWith("#!/usr/bin/env node"), `got: ${JSON.stringify(first)}`);
     });
 
-    await check("dist/sweep.js bundle size > 10 KB", () => {
+    await check("dist/sweep.js is a thin entrypoint under 2 KiB", () => {
       if (!existsSync(DIST)) return;
       const { size } = statSync(DIST);
-      assert(size > 10_000, `suspiciously small: ${size} bytes; build may have failed silently`);
+      assert(size > 100, `suspiciously small: ${size} bytes; build may have failed silently`);
+      assert(size < 2_000, `sweep.js duplicated the library bundle: ${size} bytes`);
     });
 
     await check("dist/ contains only expected bundle files", () => {

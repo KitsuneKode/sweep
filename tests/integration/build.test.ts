@@ -32,11 +32,28 @@ describe("published CLI bundle", () => {
   test("cli and lib bundles do not import @opentui at startup", () => {
     for (const file of ["sweep.js", "sweep-lib.js"]) {
       const bundle = Bun.file(join(DIST, file));
-      expect(bundle.size).toBeGreaterThan(10_000);
+      expect(bundle.size).toBeGreaterThan(100);
       const source = readFileSync(join(DIST, file), "utf8");
       expect(source.includes('from "@opentui/core"')).toBe(false);
       expect(source.includes('require("@opentui/core")')).toBe(false);
     }
+  });
+
+  test("cli bundle is a thin entrypoint over the library bundle", () => {
+    const cli = Bun.file(join(DIST, "sweep.js"));
+    const lib = Bun.file(join(DIST, "sweep-lib.js"));
+    expect(cli.size).toBeLessThan(2_000);
+    expect(lib.size).toBeGreaterThan(100_000);
+    const source = readFileSync(join(DIST, "sweep.js"), "utf8");
+    const specifiers = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*)["']([^"']+)["']/g)].flatMap(
+      (match) => (match[1] === undefined ? [] : [match[1]]),
+    );
+    expect(specifiers.filter((specifier) => !specifier.startsWith("node:"))).toEqual([
+      "./sweep-lib.js",
+    ]);
+    expect(source).toContain("installGlobalErrorHandlers");
+    expect(source).not.toContain("hasApplyOutcomeUnresolved");
+    expect(source).not.toContain("applyEntered");
   });
 
   test("bun apps/cli/dist/sweep.js --version exits 0 with semver output", () => {

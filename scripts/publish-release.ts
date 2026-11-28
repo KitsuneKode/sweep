@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Release publish orchestration for changesets/action `publish` command.
+ * Release publish orchestration for changesets/action `publish-script` command.
  *
  * 1. Run prepublishOnly (check, build, preflight)
  * 2. Publish native `@kitsunekode/sweep-engine-*` packages (when packed under native-packages/)
@@ -19,6 +19,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdtempSync,
@@ -647,6 +648,19 @@ async function executePublishFlow(context: {
   console.log(`\nrelease complete (apps/cli/dist: ${distFiles.join(", ") || "empty"})`);
 }
 
+/** Append the single action-v2 publication event consumed as NDJSON. */
+export function appendChangesetsGitTagEvent(
+  outputPath: string | undefined,
+  policy: ReturnType<typeof releasePolicy>,
+): boolean {
+  if (!outputPath) return false;
+  appendFileSync(
+    outputPath,
+    `${JSON.stringify({ type: "git-tag", tag: policy.gitTag, packageName: CLI_NAME })}\n`,
+  );
+  return true;
+}
+
 export async function runPublishRelease(
   options: PublishReleaseRunOptions = {},
 ): Promise<PublishReleaseOutcome> {
@@ -692,6 +706,7 @@ export async function runPublishRelease(
     });
     if (tagResult.action === "create") {
       log(`🦋  New tag:  ${policy.gitTag}`);
+      appendChangesetsGitTagEvent(process.env.CHANGESETS_OUTPUT, policy);
     }
     log(`All packages for ${version} are already published on npm; nothing to publish.`);
     return {
@@ -706,6 +721,7 @@ export async function runPublishRelease(
 
   const execute = options.executePublish ?? executePublishFlow;
   await execute({ repoRoot, version, skipNative, requiresNative, policy });
+  appendChangesetsGitTagEvent(process.env.CHANGESETS_OUTPUT, policy);
 
   return { status: "published", unpublished };
 }

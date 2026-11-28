@@ -126,6 +126,18 @@ export const openTuiProdJsxPlugin: Bun.BunPlugin = {
   },
 };
 
+/** Keep dist/sweep.js thin: its public CLI implementation lives in sweep-lib.js. */
+export const sweepLibEntrypointPlugin: Bun.BunPlugin = {
+  name: "sweep-lib-entrypoint",
+  setup(build) {
+    const binEntry = join(REPO_ROOT, "apps/cli/src/bin.ts");
+    build.onResolve({ filter: /^\.\/index\.js$/ }, (args) => {
+      if (args.importer !== binEntry) return undefined;
+      return { path: "./sweep-lib.js", external: true };
+    });
+  },
+};
+
 /** Lazy-loaded OpenTUI bundle (React + @opentui/react inlined; core stays external). */
 export async function buildUiBundle(): Promise<Bun.BuildOutput> {
   return runBundle("ui", {
@@ -157,6 +169,7 @@ export async function buildCliBundle(): Promise<Bun.BuildOutput> {
     external: ["@opentui/core", "./sweep-ui.js", "@kitsunekode/sweep-ui"],
     define: cliSharedDefines(),
     banner: `#!/usr/bin/env node\n${NO_COLOR_BOOTSTRAP}\n`,
+    plugins: [sweepLibEntrypointPlugin],
     root: REPO_ROOT,
     tsconfig: join(REPO_ROOT, "apps/cli/tsconfig.json"),
   });

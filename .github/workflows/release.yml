@@ -38,13 +38,9 @@ jobs:
           BUILD_NATIVE_INPUT: ${{ inputs.build_native }}
         run: |
           needs_native="false"
-          # In prerelease mode applied changeset files remain in the repo.
-          pending="$(node -e '
-            const fs = require("fs");
-            const pre = fs.existsSync(".changeset/pre.json") ? JSON.parse(fs.readFileSync(".changeset/pre.json", "utf8")) : null;
-            const applied = new Set(pre?.mode === "pre" ? pre.changesets : []);
-            console.log(fs.readdirSync(".changeset").some(f => f.endsWith(".md") && f !== "README.md" && !applied.has(f.slice(0, -3))) ? "true" : "false");
-          ')"
+          # Shared with the publish gate below: root files start version PRs,
+          # while Changesets pre-exit state means the stable version still runs.
+          pending="$(node apps/cli/scripts/pending-changesets.js)"
           version="$(node -p "require('./apps/cli/package.json').version")"
           tag="@kitsunekode/sweep@$version"
           # Release intent follows version/tag state, not the merge commit title.
@@ -96,7 +92,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.5
 
       # Trusted publishing (OIDC) needs setup-node v6: v4/v5 write an
       # `_authToken=` line into .npmrc, and npm reads that as "auth is already
@@ -128,7 +124,7 @@ jobs:
       # engine - provision the toolchain rather than trust the runner image.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -141,13 +137,10 @@ jobs:
         run: |
           run_changesets="false"
 
-          for file in .changeset/*.md; do
-            [ -e "$file" ] || continue
-            if [ "$(basename "$file")" != "README.md" ]; then
-              run_changesets="true"
-              break
-            fi
-          done
+          pending="$(node apps/cli/scripts/pending-changesets.js)"
+          if [ "$pending" = "true" ]; then
+            run_changesets="true"
+          fi
 
           if [ "${{ needs.release-intent.outputs.needs_native_build }}" = "true" ]; then
             run_changesets="true"
@@ -171,16 +164,17 @@ jobs:
       - name: Create release PR or publish
         id: release
         if: steps.changesets.outputs.run == 'true'
-        # Action v1 supports our CLI v2; action v2 requires CLI v3.
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
+        # Action v2 requires CLI v3. Tags stay disabled here because
+        # publish-release.ts creates scoped tags only at the proven npm gitHead.
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          version: bun run version
-          publish: bun run scripts/publish-release.ts
-          commit: "chore: version packages"
-          title: "chore: version packages"
-          createGithubReleases: false
+          version-script: bun run version
+          publish-script: bun run scripts/publish-release.ts
+          commit-message: "chore: version packages"
+          pr-title: "chore: version packages"
+          create-github-releases: false
+          push-git-tags: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SWEEP_RELEASE_REQUIRES_NATIVE: "true"
 
       # Changesets uses package@version. Keep the public binary/download tag as
