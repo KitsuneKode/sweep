@@ -123,7 +123,10 @@ export async function collectDoctorChecks(
     // The same bound, trust-checked engine the probe selected; an incompatible
     // or broken engine is reported rather than certified.
     const capabilities = readRustEngineCapabilities();
-    rustSafetyOk = capabilities?.applyControl === true && capabilities?.planIdentity === true;
+    rustSafetyOk =
+      capabilities?.applyControl === true &&
+      capabilities?.planIdentity === true &&
+      capabilities?.hostLiveness === true;
   }
   const engine = resolveEngineBackend(opts, { warnOnFallback: false });
   const embeddedUi = hasRegisteredUiModule();

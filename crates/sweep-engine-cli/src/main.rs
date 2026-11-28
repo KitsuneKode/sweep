@@ -110,7 +110,7 @@ fn run() -> Result<(), CliFailure> {
         Some("index") => run_index(),
         Some("tracked") => run_tracked(),
         Some("--capabilities") => write_json_stdout(
-            &serde_json::json!({"applyControl": true, "planIdentity": true, "applyPreparation": true, "applyActivity": true}),
+            &serde_json::json!({"applyControl": true, "planIdentity": true, "applyPreparation": true, "applyActivity": true, "hostLiveness": true}),
         ),
         Some("--version" | "-V") => {
             println!("{}", env!("CARGO_PKG_VERSION"));
@@ -872,6 +872,9 @@ fn run_apply() -> Result<(), CliFailure> {
     if arg(2)?.as_deref() == Some("--json-control") {
         return run_apply_controlled();
     }
+    if arg(2)?.as_deref() == Some("--json-control-worker") {
+        return run_apply_controlled_inner();
+    }
 
     let input = read_stdin_if_present()?.ok_or_else(|| {
         CliFailure::invalid_input("apply requires a ScanPlan JSON document on stdin")
@@ -961,7 +964,400 @@ fn install_console_control() -> Result<(), CliFailure> {
     )))
 }
 
+#[cfg(unix)]
+fn install_hosted_terminal_signal_dispositions() -> Result<(), CliFailure> {
+    if std::env::var("SWEEP_HOST_LIVENESS_REQUIRED")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
+        return Ok(());
+    }
+    // Hosted controlled apply shares the host's terminal process group so
+    // Ctrl+Z stops host and engine atomically. Terminal-generated keyboard
+    // interrupts must still not kill the engine before the host can send the
+    // explicit cancel and consume the authoritative report. The host-bound
+    // liveness guard remains the fail-stop backstop if the host itself dies.
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+        // SAFETY: SIG_IGN is a valid constant disposition for these catchable
+        // signals and applies only to this controlled apply process.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(CliFailure::failure(format!(
+                "cannot install controlled-apply terminal signal disposition: {}",
+                io::Error::last_os_error()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn host_liveness_exit() -> ! {
+    // The host that owns consent is gone. Do not flush, destruct, or finish
+    // the current removal; the journal's missing terminal receipt is the
+    // correct unknown outcome for this apply.
+    unsafe { libc::_exit(70) }
+}
+
+#[cfg(target_os = "linux")]
+fn install_parent_death_signal() -> Result<(), CliFailure> {
+    let expected_parent = std::env::var("SWEEP_HOST_PID")
+        .ok()
+        .and_then(|raw| raw.parse::<libc::pid_t>().ok())
+        .unwrap_or_else(|| unsafe { libc::getppid() });
+    // SAFETY: PR_SET_PDEATHSIG only changes this process's parent-death
+    // signal. SIGKILL is intentional: a dead host cannot consume a graceful
+    // report, and deletion must not continue merely to finish a large tree.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) } != 0 {
+        return Err(CliFailure::failure(format!(
+            "cannot install parent-death containment: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // Close the fork/exec race explicitly. The pipe guard is the fallback for
+    // reparenting edge cases, but in the hosted protocol the original parent
+    // pid is known and must still be this process's parent here.
+    if unsafe { libc::getppid() } != expected_parent {
+        host_liveness_exit();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_parent_exit_monitor() -> Result<(), CliFailure> {
+    // kqueue gives prompt parent-exit notification on macOS, which has no
+    // PR_SET_PDEATHSIG. The liveness pipe below covers registration races and
+    // remains authoritative if this monitor cannot be installed by a future
+    // sandbox; installation failure itself is fail-closed for hosted apply.
+    let parent = unsafe { libc::getppid() } as libc::uintptr_t;
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(CliFailure::failure(format!(
+            "cannot create parent-death monitor: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: zero is a valid kevent representation; every field used by
+    // EVFILT_PROC registration is overwritten below.
+    let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+    change.ident = parent;
+    change.filter = libc::EVFILT_PROC;
+    change.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    change.fflags = libc::NOTE_EXIT;
+    // SAFETY: change points to one initialized kevent and no event list is
+    // supplied because nevents is zero.
+    if unsafe { libc::kevent(queue, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        let error = io::Error::last_os_error();
+        unsafe { libc::close(queue) };
+        return Err(CliFailure::failure(format!(
+            "cannot register parent-death monitor: {error}"
+        )));
+    }
+    std::thread::Builder::new()
+        .name("sweep-parent-exit".to_owned())
+        .spawn(move || {
+            // SAFETY: zero is a valid output kevent; kevent initializes it
+            // before reporting one event.
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            loop {
+                // SAFETY: queue is owned by this monitor and event points to
+                // one writable kevent. A null timeout waits indefinitely.
+                let count = unsafe {
+                    libc::kevent(queue, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
+                };
+                if count > 0 {
+                    host_liveness_exit();
+                }
+                if count < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    host_liveness_exit();
+                }
+            }
+        })
+        .map_err(|error| {
+            unsafe { libc::close(queue) };
+            CliFailure::failure(format!("cannot start parent-death monitor: {error}"))
+        })?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn install_host_liveness_guard() -> Result<(), CliFailure> {
+    #[cfg(target_os = "linux")]
+    install_parent_death_signal()?;
+    #[cfg(target_os = "macos")]
+    install_parent_exit_monitor()?;
+
+    let required = std::env::var("SWEEP_HOST_LIVENESS_REQUIRED")
+        .ok()
+        .as_deref()
+        == Some("1");
+    let raw = std::env::var("SWEEP_HOST_LIVENESS_FD").ok();
+    let Some(raw) = raw else {
+        if required {
+            return Err(CliFailure::failure(
+                "hosted apply requires a host-liveness pipe",
+            ));
+        }
+        return Ok(());
+    };
+    let fd = raw
+        .parse::<libc::c_int>()
+        .ok()
+        .filter(|fd| (0..=1024).contains(fd));
+    let Some(fd) = fd else {
+        return Err(CliFailure::failure(
+            "hosted apply host-liveness fd is invalid",
+        ));
+    };
+    // SAFETY: F_GETFD only inspects the descriptor number. EBADF means the
+    // host protocol was not established and deletion must not begin.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(CliFailure::failure(format!(
+            "hosted apply host-liveness fd {fd} is not open: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    std::thread::Builder::new()
+        .name("sweep-host-liveness".to_owned())
+        .spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: byte is writable for one byte and fd was validated
+                // before spawning. The host never writes: EOF, data, or a
+                // persistent read error all mean the silence contract is gone.
+                let n = unsafe { libc::read(fd, &mut byte as *mut u8 as *mut libc::c_void, 1) };
+                if n == 1 || n == 0 {
+                    host_liveness_exit();
+                }
+                if n < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    host_liveness_exit();
+                }
+            }
+        })
+        .map_err(|error| {
+            CliFailure::failure(format!("cannot start host-liveness monitor: {error}"))
+        })?;
+    Ok(())
+}
+
 fn run_apply_controlled() -> Result<(), CliFailure> {
+    #[cfg(unix)]
+    {
+        install_hosted_terminal_signal_dispositions()?;
+        install_host_liveness_guard()?;
+        run_apply_controlled_inner()
+    }
+    #[cfg(windows)]
+    {
+        run_apply_controlled_supervisor()
+    }
+}
+
+#[cfg(windows)]
+fn run_apply_controlled_supervisor() -> Result<(), CliFailure> {
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+
+    // Windows has no parent-death signal. The destructive worker is assigned
+    // to a kill-on-close job owned by this direct child supervisor: supervisor
+    // death closes the job, and host stdin loss makes the supervisor terminate
+    // it explicitly. Neither path lets deletion continue detached.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(CliFailure::failure(format!(
+            "cannot create apply containment job: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: job is a live job handle; limits points at a correctly sized
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION for the extended class.
+    if unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(CliFailure::failure(format!(
+            "cannot configure apply containment job: {error}"
+        )));
+    }
+
+    let exe = std::env::current_exe()
+        .map_err(|error| CliFailure::failure(format!("cannot locate apply worker: {error}")))?;
+    let mut worker = Command::new(exe)
+        .args(["apply", "--json-control-worker"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            unsafe { CloseHandle(job) };
+            CliFailure::failure(format!("cannot start apply worker: {error}"))
+        })?;
+    let worker_handle = unsafe {
+        OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            worker.id(),
+        )
+    };
+    if worker_handle.is_null() {
+        let error = io::Error::last_os_error();
+        let _ = worker.kill();
+        unsafe { CloseHandle(job) };
+        return Err(CliFailure::failure(format!(
+            "cannot inspect apply worker: {error}"
+        )));
+    }
+    // SAFETY: both handles are live. Input is not forwarded until assignment
+    // succeeds, so the worker cannot cross the destructive boundary first.
+    if unsafe { AssignProcessToJobObject(job, worker_handle) } == 0 {
+        let error = io::Error::last_os_error();
+        let _ = worker.kill();
+        unsafe {
+            CloseHandle(worker_handle);
+            CloseHandle(job);
+        }
+        return Err(CliFailure::failure(format!(
+            "cannot contain apply worker in a kill-on-close job: {error}"
+        )));
+    }
+
+    let mut worker_stdin = worker
+        .stdin
+        .take()
+        .ok_or_else(|| CliFailure::failure("apply worker stdin was unavailable"))?;
+    let mut worker_stdout = worker
+        .stdout
+        .take()
+        .ok_or_else(|| CliFailure::failure("apply worker stdout was unavailable"))?;
+    let mut worker_stderr = worker
+        .stderr
+        .take()
+        .ok_or_else(|| CliFailure::failure("apply worker stderr was unavailable"))?;
+
+    std::thread::spawn(move || {
+        let mut stderr = io::stderr().lock();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match worker_stderr.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stderr.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let host_lost = std::sync::Arc::new(AtomicBool::new(false));
+    let input_host_lost = std::sync::Arc::clone(&host_lost);
+    std::thread::spawn(move || {
+        let required = std::env::var("SWEEP_HOST_LIVENESS_REQUIRED")
+            .ok()
+            .as_deref()
+            == Some("1");
+        let mut input = BufReader::new(io::stdin());
+        let mut line = Vec::new();
+        let mut forwarded_graceful_cancel = false;
+        for fixed in 0..2 {
+            line.clear();
+            let read = input.read_until(b'\n', &mut line);
+            if !matches!(read, Ok(n) if n > 0)
+                || line.len() as u64 > MAX_STDIN_BYTES
+                || (fixed == 1 && line.len() > 1024)
+                || worker_stdin.write_all(&line).is_err()
+            {
+                input_host_lost.store(required, Ordering::Release);
+                return;
+            }
+        }
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                // Legacy direct control treated EOF as cancel. Hosted apply
+                // never does: EOF before an explicit cancel means host death.
+                input_host_lost.store(required, Ordering::Release);
+            }
+            Ok(_) => {
+                if line
+                    == br#"{"type":"cancel"}
+"# {
+                    forwarded_graceful_cancel = worker_stdin.write_all(&line).is_ok();
+                }
+                if !forwarded_graceful_cancel {
+                    input_host_lost.store(required, Ordering::Release);
+                }
+            }
+            Err(_) => input_host_lost.store(required, Ordering::Release),
+        }
+        // Closing worker stdin after a valid cancel is the legacy graceful
+        // cancellation EOF. No reader join: ordinary completion leaves the
+        // host control pipe open and this thread blocked until process exit.
+    });
+
+    let mut output = io::stdout().lock();
+    let mut copy_failed = false;
+    let mut buffer = [0u8; 16384];
+    loop {
+        if host_lost.load(Ordering::Acquire) {
+            unsafe { TerminateJobObject(job, 70) };
+            copy_failed = true;
+            break;
+        }
+        match worker_stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                if output.write_all(&buffer[..n]).is_err() || output.flush().is_err() {
+                    unsafe { TerminateJobObject(job, 70) };
+                    copy_failed = true;
+                    break;
+                }
+            }
+            Err(_) => {
+                unsafe { TerminateJobObject(job, 70) };
+                copy_failed = true;
+                break;
+            }
+        }
+    }
+    if copy_failed {
+        let _ = worker.kill();
+        let _ = worker.wait();
+        unsafe {
+            CloseHandle(worker_handle);
+            CloseHandle(job);
+        }
+        std::process::exit(70);
+    }
+    let status = worker
+        .wait()
+        .map_err(|error| CliFailure::failure(format!("cannot wait for apply worker: {error}")))?;
+    unsafe {
+        CloseHandle(worker_handle);
+        CloseHandle(job);
+    }
+    std::process::exit(status.code().unwrap_or(70));
+}
+
+fn run_apply_controlled_inner() -> Result<(), CliFailure> {
     let mut reader = BufReader::new(io::stdin());
     let mut line = Vec::new();
     reader

@@ -166,7 +166,7 @@ for (const shape of ["before-begin", "regression", "unsafe-number", "after-delet
         binary,
         `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true,"applyActivity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"applyActivity":true,"hostLiveness":true}\\n');
 } else {
   process.stdout.write(${JSON.stringify(events.map((event) => JSON.stringify(event)).join("\n") + "\n")});
 }
@@ -680,6 +680,42 @@ if (process.argv[2] === "--capabilities") {
   },
 );
 
+test.skipIf(process.platform === "win32")(
+  "rust: an engine without host-death containment never starts deletion",
+  async () => {
+    const { chmodSync } = await import("node:fs");
+    mkdirSync(dir("node_modules"));
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const binary = dir("uncontained-engine");
+    const started = dir("started");
+    writeFileSync(
+      binary,
+      `#!/usr/bin/env bun
+import {writeFileSync} from "node:fs";
+if (process.argv[2] === "--capabilities") {
+  process.stdout.write('{"applyControl":true,"planIdentity":true}\n');
+} else {
+  writeFileSync(${JSON.stringify(started)}, "unsafe apply started");
+}
+`,
+    );
+    chmodSync(binary, 0o700);
+    const previous = process.env.SWEEP_ENGINE_PATH;
+    process.env.SWEEP_ENGINE_PATH = binary;
+    try {
+      await expect(applyPlanWithBackend(plan, "rust")).rejects.toMatchObject({
+        applyOutcome: "not_started",
+        refusalCode: "engine_unavailable",
+      });
+      expect(existsSync(started)).toBe(false);
+      expect(existsSync(dir("node_modules"))).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.SWEEP_ENGINE_PATH;
+      else process.env.SWEEP_ENGINE_PATH = previous;
+    }
+  },
+);
+
 /**
  * A fake engine that passes every check. With `swapTo`, answering the
  * capability check renames that file over its own path, so the file at the
@@ -694,7 +730,7 @@ const arg = process.argv[2];
 if (arg === "--version") { process.stdout.write("sweep-engine 0.0.0\\n"); process.exit(0); }
 if (arg === "--capabilities") {
   ${swapTo ? `renameSync(${JSON.stringify(swapTo)}, ${JSON.stringify(path)});` : ""}
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"hostLiveness":true}\\n');
   process.exit(0);
 }
 if (arg === "apply") writeFileSync(${JSON.stringify(marker)}, "apply started");
@@ -902,7 +938,7 @@ for (const failure of ["exit", "bad-report"] as const) {
         binary,
         `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"hostLiveness":true}\\n');
   process.exit(0);
 }
 process.stdout.write(${JSON.stringify(JSON.stringify({ type: "apply_begin", candidateId: plan.selectedCandidateIds[0] }) + "\n")});
@@ -937,7 +973,7 @@ test.skipIf(process.platform === "win32")(
       binary,
       `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"hostLiveness":true}\\n');
   process.exit(0);
 }
 setInterval(() => {}, 1000);
@@ -1105,7 +1141,7 @@ test.skipIf(process.platform === "win32")(
       `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args.includes("--capabilities")) {
-  process.stdout.write(JSON.stringify({ applyControl: true, planIdentity: true }) + "\\n");
+  process.stdout.write(JSON.stringify({ applyControl: true, planIdentity: true, hostLiveness: true }) + "\\n");
   process.exit(0);
 }
 if (args.includes("--version")) {

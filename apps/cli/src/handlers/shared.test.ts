@@ -182,7 +182,7 @@ test.skipIf(process.platform === "win32")(
 import {renameSync, writeFileSync} from "node:fs";
 if (process.argv[2] === "--capabilities") {
   ${swap ? `renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(engine)});` : ""}
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"hostLiveness":true}\\n');
   process.exit(0);
 }
 if (process.argv[2] === "apply") writeFileSync(${JSON.stringify(started)}, "apply started");

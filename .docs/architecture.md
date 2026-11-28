@@ -250,9 +250,7 @@ Both engines re-validate before deleting:
 - **Interrupted deletes** - SIGINT during apply stops scheduling new work,
   lets in-flight removals finish, and reports exactly what was deleted
   (exit 1). Native apply uses an explicit plan/start/cancel NDJSON channel,
-  not process termination. On Unix its child runs in a separate process group
-  so terminal SIGINT reaches the host without killing the report writer. On
-  Windows a console handler sets the same atomic cancellation flag. It sends
+  not process termination as the normal cancellation mechanism. It sends
   begin/deleted events and a final report with
   one outcome per unique selected ID: deleted, failed, covered by a completed
   ancestor/duplicate operation, or unattempted. The host drains that report
@@ -260,6 +258,30 @@ Both engines re-validate before deleting:
   force-kill is necessary. A process failure or malformed report after apply
   begins also reports unknown outcomes; destructive operations are never
   automatically retried.
+
+  Cooperative native apply is host-bound rather than a detached survivor. The
+  host passes fd 3 as a silent liveness pipe (`SWEEP_HOST_LIVENESS_FD=3`) and
+  the engine exits immediately on EOF, unexpected data, or a persistent read
+  error. Linux additionally installs `PR_SET_PDEATHSIG(SIGKILL)` in the engine
+  and checks the expected parent pid to close the fork/exec race. macOS uses a
+  kqueue `EVFILT_PROC` parent-exit watcher plus the pipe. Other Unix apply uses
+  the pipe. On Windows the spawned engine is a thin supervisor that places its
+  hidden re-executed worker in a kill-on-close job object; host stdin EOF
+  before an explicit cancel, host stdout loss, supervisor death, or job-handle
+  closure terminates the worker. Forced host death therefore cannot leave a
+  native deletion running merely to finish a large tree. Because no final
+  receipt can be trusted in that case, the incomplete journal remains the
+  authoritative unknown/unattempted record and recovery never replays it.
+
+  Unix terminal job control is part of that lifecycle. Controlled apply stays
+  in the host terminal process group, so Ctrl+Z stops host and engine as one
+  job and `fg`/`SIGCONT` resumes both. In the hosted protocol the engine
+  ignores terminal-generated SIGINT/SIGQUIT/SIGHUP and waits for the explicit
+  cancel channel instead of dying before its report; SIGTERM remains fatal and
+  scan cancellation still terminates its read-only child. Windows console
+  cancellation is installed for both native apply modes. Engines without the
+  control, plan-identity, and host-liveness capabilities are refused before
+  native apply starts; upgrade the native package or explicitly choose JS.
   Both engines recheck cancellation after the begin callback and before the
   destructive operation. Native size preflight polls cancellation within each
   subtree and refunds live sizing reservations on exit. A blocked filesystem
@@ -271,10 +293,7 @@ Both engines re-validate before deleting:
   Direct native apply also handles Unix SIGINT/SIGTERM cooperatively. The
   non-control command flushes its JSON partition and exits 1 on interruption;
   the control command returns its terminal report for the host to interpret.
-  Windows console cancellation is installed for both native apply modes.
-  Engines without this capability are refused before native apply starts;
-  upgrade the native package or explicitly choose JS. Scan cancellation still
-  terminates its read-only child.
+
 - **Plan files are untrusted** - `loadPlan` requires a regular file under
   64 MB, then validates against the ScanPlan schema. Engine apply reports
   are validated against the ApplyReport schema for the same reason:
