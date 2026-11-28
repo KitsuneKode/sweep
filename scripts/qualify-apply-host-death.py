@@ -169,7 +169,14 @@ def run_one(engine: str) -> None:
         time.sleep(PAUSE_MS / 1000 + 1.5)
         later = remaining_candidates(artifacts)
         later_state = candidate_states(artifacts)
-        if later != at_kill or later_state != paused_state:
+        # Rust deletion is a child process and pauses between whole candidates,
+        # so even its entries must be unchanged after the host dies. JS deletion
+        # runs in the killed host process itself: filesystem operations already
+        # issued by its worker pool may complete after process death, especially
+        # in Windows delete-pending state, but no surviving JS engine can admit
+        # new work. For JS the root-count stability and incomplete journal are
+        # the meaningful post-kill assertions.
+        if later != at_kill or (engine == "rust" and later_state != paused_state):
             raise RuntimeError(f"{engine}: deletion continued after host death ({at_kill} -> {later} candidate artifacts)")
         journals = sorted((config / "journals").glob("*.jsonl"))
         if len(journals) != 1:
