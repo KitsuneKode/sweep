@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -21,6 +22,7 @@ import {
   applyAuthorityDir,
   listApplyAuthorityLocks,
   removeProvenStaleApplyLocks,
+  setMountInfoTableForTest,
   setSupplementalApplyAuthorityDirsForTest,
   type ApplyOwnerIdentity,
 } from "./apply-authority.js";
@@ -33,6 +35,7 @@ const oldConfig = process.env.SWEEP_CONFIG_DIR;
 const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
 const oldFault = process.env.SWEEP_FAULT_INJECTION;
 const oldHost = process.env.SWEEP_APPLY_HOST_ID;
+const oldBoot = process.env.SWEEP_APPLY_BOOT_ID;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
@@ -42,7 +45,10 @@ afterEach(() => {
   else process.env.SWEEP_FAULT_INJECTION = oldFault;
   if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
   else process.env.SWEEP_APPLY_HOST_ID = oldHost;
+  if (oldBoot === undefined) delete process.env.SWEEP_APPLY_BOOT_ID;
+  else process.env.SWEEP_APPLY_BOOT_ID = oldBoot;
   setSupplementalApplyAuthorityDirsForTest(undefined);
+  setMountInfoTableForTest(undefined);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -440,24 +446,29 @@ test("a known reboot boundary permits guided takeover but a different host does 
   const root = fixture();
   const target = join(root, "project");
   await planFor(target);
+  const host = `machine:test-host-${randomUUID()}`;
+  const boot = randomUUID();
+  process.env.SWEEP_APPLY_HOST_ID = host;
+  process.env.SWEEP_APPLY_BOOT_ID = boot;
+  const controlled = { SWEEP_APPLY_HOST_ID: host, SWEEP_APPLY_BOOT_ID: boot };
 
-  const crashed = spawnHolder(root, target);
+  const crashed = spawnHolder(root, target, controlled);
   await crashed.acquired();
   crashed.kill("SIGKILL");
   await crashed.exit();
   let lock = onlyOwner(root);
+  expect(lock.owner.hostId).toBe(host);
   lock.owner.bootId = randomUUID();
   writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
   expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
 
-  const foreign = spawnHolder(root, target);
+  const foreign = spawnHolder(root, target, controlled);
   await foreign.acquired();
   foreign.kill("SIGKILL");
   await foreign.exit();
   lock = onlyOwner(root);
   lock.owner.hostId = "machine:different-host";
   writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
-  expect(lock.owner.hostId).toBe("machine:different-host");
   const result = removeProvenStaleApplyLocks();
   expect(result.removed).toHaveLength(0);
   expect(result.kept[0]?.path).toBe(lock.path);
@@ -468,14 +479,22 @@ test("a changed boot never unlocks weak-host or different-user ownership", async
     const root = fixture();
     const target = join(root, "project");
     await planFor(target);
-    const holder = spawnHolder(root, target);
+    const host =
+      scenario === "weak-host" ? "hostname:shared-filesystem" : `machine:test-host-${randomUUID()}`;
+    const boot = randomUUID();
+    process.env.SWEEP_APPLY_HOST_ID = host;
+    process.env.SWEEP_APPLY_BOOT_ID = boot;
+    const holder = spawnHolder(root, target, {
+      SWEEP_APPLY_HOST_ID: host,
+      SWEEP_APPLY_BOOT_ID: boot,
+    });
     await holder.acquired();
     holder.kill("SIGKILL");
     await holder.exit();
     const lock = onlyOwner(root);
+    expect(lock.owner.hostId).toBe(host);
     lock.owner.bootId = randomUUID();
-    if (scenario === "weak-host") lock.owner.hostId = "hostname:shared-filesystem";
-    else lock.owner.uid = "different-user";
+    if (scenario === "different-user") lock.owner.uid = "different-user";
     writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
 
     const result = removeProvenStaleApplyLocks();
@@ -595,6 +614,7 @@ test("a claimed registry tombstone is invisible to a concurrent cleanup", () => 
   const authority = join(root, "authority");
   const registryLock = join(authority, "registry.lock");
   mkdirSync(registryLock, { recursive: true });
+  chmodSync(authority, 0o700);
   const oldTime = new Date(Date.now() - 31_000);
   utimesSync(registryLock, oldTime, oldTime);
 
@@ -622,6 +642,7 @@ test("two concurrent cleanups cannot expose or delete the same lock separately",
   const sessions = join(authority, "sessions");
   const sessionLock = join(sessions, "many-entries.lock");
   mkdirSync(sessionLock, { recursive: true });
+  chmodSync(authority, 0o700);
   // Enough zero-length entries make cleanup A's post-claim deletion window
   // observable without meaningfully consuming disk. Cleanup B is synchronized
   // to the tombstone state rather than to a timing guess.
@@ -672,6 +693,62 @@ console.log(JSON.stringify(removeProvenStaleApplyLocks()));
   expect(readdirSync(sessions).filter((name) => name.startsWith("many-entries.lock"))).toEqual([]);
 }, 10_000);
 
+test("a concurrent cleanup cannot move a replacement registry mutex", async () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const registryLock = join(authority, "registry.lock");
+  mkdirSync(registryLock, { recursive: true });
+  chmodSync(authority, 0o700);
+  for (let index = 0; index < 2_000; index++)
+    writeFileSync(join(registryLock, `entry-${index}`), "");
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(registryLock, oldTime, oldTime);
+  const helper = join(root, "registry-cleanup-race-helper.ts");
+  writeFileSync(
+    helper,
+    `import { removeProvenStaleApplyLocks } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [authority] = process.argv.slice(2);
+process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+console.log(JSON.stringify(removeProvenStaleApplyLocks()));
+`,
+  );
+  const child = spawn(process.execPath, [helper, authority], {
+    env: { ...process.env, SWEEP_FAULT_INJECTION: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+
+  let concurrent: ReturnType<typeof removeProvenStaleApplyLocks> | undefined;
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const names = existsSync(authority) ? readdirSync(authority) : [];
+    if (names.some((name) => name.startsWith("registry.lock.tombstone-"))) {
+      // A replacement mutex is a fresh directory. Serialized cleanup may keep
+      // it as too recent, but must never move or delete it from the namespace.
+      mkdirSync(registryLock, { mode: 0o700 });
+      concurrent = removeProvenStaleApplyLocks();
+      break;
+    }
+    if (child.exitCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(concurrent, `registry cleanup tombstone was not observed; stderr=${stderr}`).toBeDefined();
+  expect(await exited).toBe(0);
+  expect(stderr).toBe("");
+  const first = JSON.parse(stdout) as ReturnType<typeof removeProvenStaleApplyLocks>;
+  expect(first.removed).toEqual([registryLock]);
+  expect(concurrent!.removed).toHaveLength(0);
+  expect(concurrent!.kept[0]?.path).toBe(registryLock);
+  expect(existsSync(registryLock)).toBe(true);
+}, 10_000);
+
 test("session ids cannot escape the sessions directory as path segments", async () => {
   const root = fixture();
   const target = join(root, "project");
@@ -689,6 +766,7 @@ test("apply-unlock tombstones stale incomplete session and registry locks after 
   const registryLock = join(authority, "registry.lock");
   mkdirSync(sessionLock, { recursive: true });
   mkdirSync(registryLock, { recursive: true });
+  chmodSync(authority, 0o700);
   const recent = removeProvenStaleApplyLocks();
   expect(recent.removed).toHaveLength(0);
   expect(recent.kept.length).toBe(2);
@@ -700,6 +778,51 @@ test("apply-unlock tombstones stale incomplete session and registry locks after 
   expect(existsSync(sessionLock)).toBe(false);
   expect(existsSync(registryLock)).toBe(false);
 });
+
+test.skipIf(process.platform !== "linux")(
+  "mount-source overflow fails closed in both acquisition orders",
+  () => {
+    const root = fixture();
+    const data = join(root, "data");
+    const dataWork = join(data, "work");
+    const alias = join(root, "alias");
+    mkdirSync(join(dataWork, "project"), { recursive: true });
+    mkdirSync(alias);
+    const lines: string[] = [];
+    for (let index = 0; index < 64; index++)
+      lines.push(`${index + 10} 1 8:1 / ${join(root, `view-${index}`)} rw - tmpfs tmpfs rw`);
+    lines.push(`100 1 8:1 / ${data} rw - tmpfs tmpfs rw`);
+    lines.push(`101 1 8:1 /work/project ${alias} rw - tmpfs tmpfs rw`);
+    setMountInfoTableForTest(lines.join("\n") + "\n");
+
+    const conflicts = (firstTarget: string, secondTarget: string, tag: string) => {
+      const first = acquireApplyAuthority(
+        firstTarget,
+        `${tag}-first`,
+        join(root, `${tag}-first.jsonl`),
+        "js",
+      );
+      try {
+        try {
+          const second = acquireApplyAuthority(
+            secondTarget,
+            `${tag}-second`,
+            join(root, `${tag}-second.jsonl`),
+            "js",
+          );
+          second.release();
+          return false;
+        } catch {
+          return true;
+        }
+      } finally {
+        first.release();
+      }
+    };
+    expect(conflicts(dataWork, alias, "forward")).toBe(true);
+    expect(conflicts(alias, dataWork, "reverse")).toBe(true);
+  },
+);
 
 test.skipIf(!userNamespaceMountsAvailable)(
   "a bind-mounted descendant conflicts across disjoint canonical paths in a user namespace",

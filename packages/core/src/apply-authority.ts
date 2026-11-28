@@ -51,6 +51,8 @@ export interface ApplyOwnerIdentity {
   targetLineage?: Array<{ device: string; inode: string }>;
   /** Best-effort Linux bind-mount source paths for this target. */
   mountSources?: string[];
+  /** True when mount evidence exceeded the bounded owner record. Overlap then fails closed. */
+  mountSourcesTruncated?: boolean;
   createdAt: string;
 }
 
@@ -77,6 +79,8 @@ let detectedHostId: string | undefined;
 let detectedBootId: string | undefined;
 
 function hostId(): string {
+  if (process.env.SWEEP_FAULT_INJECTION === "1" && process.env.SWEEP_APPLY_HOST_ID)
+    return process.env.SWEEP_APPLY_HOST_ID;
   if (detectedHostId) return detectedHostId;
   for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
     try {
@@ -115,6 +119,8 @@ function strongHostId(value: string): boolean {
 }
 
 function bootId(): string {
+  if (process.env.SWEEP_FAULT_INJECTION === "1" && process.env.SWEEP_APPLY_BOOT_ID)
+    return process.env.SWEEP_APPLY_BOOT_ID;
   if (detectedBootId) return detectedBootId;
   try {
     const value = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -692,7 +698,8 @@ function validOwner(value: unknown): ApplyOwnerIdentity | undefined {
     (o.mountSources !== undefined &&
       (!Array.isArray(o.mountSources) ||
         o.mountSources.length > 64 ||
-        o.mountSources.some((entry) => typeof entry !== "string" || !isAbsolute(entry))))
+        o.mountSources.some((entry) => typeof entry !== "string" || !isAbsolute(entry)))) ||
+    (o.mountSourcesTruncated !== undefined && typeof o.mountSourcesTruncated !== "boolean")
   )
     return undefined;
   return o as unknown as ApplyOwnerIdentity;
@@ -844,13 +851,21 @@ function visibleMountPaths(
  * points before comparison. Such evidence is conservative: overlap fails
  * closed, while absence is never the only protection because path ancestry
  * and device/inode lineage still apply. */
-function mountSourcesFor(canonical: string): string[] {
-  if (process.platform !== "linux") return [];
-  let table: string;
-  try {
-    table = readFileSync("/proc/self/mountinfo", "utf8");
-  } catch {
-    return [];
+let mountInfoTableForTest: string | undefined;
+
+export function setMountInfoTableForTest(table?: string): void {
+  mountInfoTableForTest = table;
+}
+
+function mountSourcesFor(canonical: string): { sources: string[]; truncated: boolean } {
+  if (process.platform !== "linux") return { sources: [], truncated: false };
+  let table: string | undefined = mountInfoTableForTest;
+  if (table === undefined) {
+    try {
+      table = readFileSync("/proc/self/mountinfo", "utf8");
+    } catch {
+      return { sources: [], truncated: false };
+    }
   }
   const entries = parseMountInfo(table);
   const sources = new Set<string>();
@@ -869,7 +884,7 @@ function mountSourcesFor(canonical: string): string[] {
       }
     }
   }
-  return [...sources].slice(0, 64);
+  return { sources: [...sources].slice(0, 64), truncated: sources.size > 64 };
 }
 
 function sameOrInside(a: string, b: string): boolean {
@@ -886,6 +901,9 @@ function overlaps(a: ApplyOwnerIdentity, b: ApplyOwnerIdentity): boolean {
     pathInside(b.canonicalTarget, a.canonicalTarget)
   )
     return true;
+  // Bounded owner records cannot silently drop decisive mount evidence. If
+  // either side overflowed the mount-source bound, treat the pair as overlapping.
+  if (a.mountSourcesTruncated || b.mountSourcesTruncated) return true;
   // Bind mounts and some volume aliases can make the same directory appear at
   // disjoint canonical paths. Compare each target with the other's ancestor
   // chain; directories cannot be hardlinked, so a device+inode match is a
@@ -1057,7 +1075,9 @@ export function acquireApplyAuthority(
     owner.targetInode = String(targetMeta.ino);
   }
   owner.targetLineage = lineageFor(canonical);
-  owner.mountSources = mountSourcesFor(canonical);
+  const mountEvidence = mountSourcesFor(canonical);
+  owner.mountSources = mountEvidence.sources;
+  if (mountEvidence.truncated) owner.mountSourcesTruncated = true;
 
   const registry = join(root, "registry.lock");
   let acquired = false;
@@ -1208,44 +1228,120 @@ function removeIncompleteLockDir(lock: ApplyAuthorityLock): void {
   removeLockByTombstone(lock, false);
 }
 
+const cleanupMutexName = "cleanup.lock";
+
+function tryRecoverCleanupMutex(path: string): boolean {
+  const lock = readLock(path, "registry");
+  if (lock.owner) {
+    if (proveOwner(lock.owner) !== "not_found") return false;
+  } else {
+    try {
+      const stat = lstatSync(path);
+      if (Date.now() - Number(stat.mtimeMs) < incompleteLockGraceMs) return false;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    removeLockByTombstone(lock, Boolean(lock.owner));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Serialize user-requested cleanup. Stale-lock snapshots must not be able to
+ * move a replacement registry mutex after another cleanup has completed. The
+ * cleanup mutex itself is never included in the lock inventory. */
+function acquireApplyCleanupMutex(): { path: string; release(): void } | undefined {
+  const root = applyAuthorityDir();
+  ensurePrivateDir(root);
+  const path = join(root, cleanupMutexName);
+  for (let attempt = 0; attempt < 2_000; attempt++) {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+      try {
+        writeOwnerAtomic(path, identity("registry", `cleanup-${process.pid}`));
+      } catch (error) {
+        try {
+          rmdirSync(path);
+        } catch {}
+        throw error;
+      }
+      return {
+        path,
+        release() {
+          try {
+            releaseLockDir(path);
+          } catch {
+            // A cleanup mutex left here blocks later cleanup conservatively;
+            // apply-unlock reports it rather than risking concurrent cleanup.
+          }
+        },
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      tryRecoverCleanupMutex(path);
+      pause(5);
+    }
+  }
+  return undefined;
+}
+
 /** Explicit user-requested stale cleanup. Never removes a live, reused,
  * cross-host, or otherwise uncertain owner. Returns paths for reporting. */
 export function removeProvenStaleApplyLocks(): {
   removed: string[];
   kept: Array<{ path: string; reason: string }>;
 } {
+  const cleanup = acquireApplyCleanupMutex();
+  if (!cleanup) {
+    return {
+      removed: [],
+      kept: [
+        {
+          path: join(applyAuthorityDir(), cleanupMutexName),
+          reason: "another apply-unlock cleanup is still running or its owner is uncertain",
+        },
+      ],
+    };
+  }
   const removed: string[] = [];
   const kept: Array<{ path: string; reason: string }> = [];
-  for (const lock of listApplyAuthorityLocks()) {
-    if (!lock.owner) {
-      try {
-        removeIncompleteLockDir(lock);
-        removed.push(lock.path);
-      } catch (error) {
+  try {
+    for (const lock of listApplyAuthorityLocks()) {
+      if (!lock.owner) {
+        try {
+          removeIncompleteLockDir(lock);
+          removed.push(lock.path);
+        } catch (error) {
+          kept.push({
+            path: lock.path,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+        continue;
+      }
+      const proof = proveOwner(lock.owner);
+      if (proof === "not_found") {
+        try {
+          removeLockByTombstone(lock, true);
+          removed.push(lock.path);
+        } catch (error) {
+          kept.push({
+            path: lock.path,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      } else {
         kept.push({
           path: lock.path,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: proof === "running" ? "owner is live" : "owner proof is uncertain",
         });
       }
-      continue;
     }
-    const proof = proveOwner(lock.owner);
-    if (proof === "not_found") {
-      try {
-        removeLockByTombstone(lock, true);
-        removed.push(lock.path);
-      } catch (error) {
-        kept.push({
-          path: lock.path,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } else {
-      kept.push({
-        path: lock.path,
-        reason: proof === "running" ? "owner is live" : "owner proof is uncertain",
-      });
-    }
+  } finally {
+    cleanup.release();
   }
   return { removed, kept };
 }

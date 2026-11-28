@@ -376,9 +376,11 @@ paths cover both a target inside a bind mount and bind mounts inside the
 target tree. Filesystem-relative mountinfo roots are resolved through
 same-device visible mount points rather than treated as host-root-relative
 paths; user-namespace regressions prove a nested-filesystem bind mount in
-both acquisition orders. This remains best-effort evidence for local mounts:
-network filesystems with weak `mkdir`/rename semantics or incomplete mount
-identity are outside the guarantee even though owner records still fail
+both acquisition orders. Owner records bound retained mount-source evidence;
+if that bound overflows, the overlap check fails closed instead of risking
+loss of the decisive source path. This remains best-effort evidence for local
+mounts: network filesystems with weak `mkdir`/rename semantics or incomplete
+mount identity are outside the guarantee even though owner records still fail
 closed.
 
 Overlap is evaluated against canonical targets, not path spelling. Exact,
@@ -391,8 +393,10 @@ zero inode identities never match. Disjoint roots are admitted concurrently.
 Every owner record carries a machine identity, boot identity, uid, pid,
 process-start evidence where the platform exposes it, executable path, journal
 path, target identity, and creation time. Machine and boot evidence is read
-from kernel/OS sources only; environment variables cannot override it in any
-build. Linux uses machine-id, boot_id, `/proc` start ticks, and executable
+from kernel/OS sources in normal operation. `SWEEP_APPLY_HOST_ID` and
+`SWEEP_APPLY_BOOT_ID` exist only as deterministic regression seams and are
+ignored unless `SWEEP_FAULT_INJECTION=1` is explicitly set. Linux uses
+machine-id, boot_id, `/proc` start ticks, and executable
 identity. macOS uses the I/O platform UUID, boot time when available,
 `proc_pidinfo(PROC_PIDTBSDINFO)` start evidence, and `proc_pidpath` image
 evidence; Windows uses the machine GUID, boot time when available,
@@ -412,7 +416,9 @@ strong machine identity and user: a known boot boundary, an in-process JS owner
 whose pid is absent, a non-destructive registry owner whose pid is absent, or a
 Rust owner whose host pid and every registered destructive child pid are absent.
 Live, suspended, cross-host, different-user, reused/uncertain pid, malformed,
-and unregistered-native-owner cases are kept. Proven deletion is a
+and unregistered-native-owner cases are kept. Cleanup operations are serialized by a separate conservative cleanup mutex so
+one cleanup cannot use a stale snapshot to move a replacement registry mutex
+created after another cleanup finished. Proven deletion is then a
 compare-and-delete tombstone rename: the exact directory inode and owner
 identity are re-verified after the atomic rename, and changed or replacement
 locks are restored rather than deleted. Incomplete session or registry lock
