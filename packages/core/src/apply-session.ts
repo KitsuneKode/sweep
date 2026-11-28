@@ -191,7 +191,7 @@ export interface ApplyLockStatus {
   lockPath: string;
   kind?: "registry" | "apply" | "invalid";
   ageMs?: number;
-  owner?: { sessionId: string; pid: number; journalPath: string; targetDir: string };
+  owner?: { sessionId: string; pid: number; journalPath?: string; targetDir?: string };
   processStatus?: "running" | "not_found" | "unknown";
   detail?: string;
 }
@@ -207,13 +207,13 @@ export function readApplyLockStatuses(): ApplyLockStatus[] {
     if (!applyLock.owner)
       return { ...status, detail: applyLock.detail ?? "Apply owner record unavailable or invalid" };
     const owner = applyLock.owner;
-    if (!owner.journalPath || !owner.targetDir)
+    if (owner.kind === "apply" && (!owner.journalPath || !owner.targetDir))
       return { ...status, detail: "Apply owner record unavailable or invalid" };
     status.owner = {
       sessionId: owner.sessionId,
       pid: owner.pid,
-      journalPath: owner.journalPath,
-      targetDir: owner.targetDir,
+      ...(owner.journalPath ? { journalPath: owner.journalPath } : {}),
+      ...(owner.targetDir ? { targetDir: owner.targetDir } : {}),
     };
     status.processStatus = inspectApplyOwner(owner);
     return status;

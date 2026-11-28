@@ -12,7 +12,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beginApplySession, recoverApplyJournal, readApplyLockStatus } from "./apply-session.js";
+import {
+  beginApplySession,
+  recoverApplyJournal,
+  readApplyLockStatus,
+  readApplyLockStatuses,
+} from "./apply-session.js";
 import { scanToPlan } from "./engine.js";
 import { DEFAULT_CONFIG } from "./config.js";
 
@@ -20,6 +25,8 @@ const roots: string[] = [];
 const oldConfig = process.env.SWEEP_CONFIG_DIR;
 const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
 const oldFault = process.env.SWEEP_FAULT_INJECTION;
+const oldHost = process.env.SWEEP_APPLY_HOST_ID;
+const oldBoot = process.env.SWEEP_APPLY_BOOT_ID;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
@@ -27,6 +34,10 @@ afterEach(() => {
   else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
   if (oldFault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
   else process.env.SWEEP_FAULT_INJECTION = oldFault;
+  if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
+  else process.env.SWEEP_APPLY_HOST_ID = oldHost;
+  if (oldBoot === undefined) delete process.env.SWEEP_APPLY_BOOT_ID;
+  else process.env.SWEEP_APPLY_BOOT_ID = oldBoot;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 async function fixture() {
@@ -129,6 +140,8 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 );
 
 test("lock diagnostics report the live owner without releasing or replaying it", async () => {
+  process.env.SWEEP_APPLY_HOST_ID = "machine:apply-session-test-host";
+  process.env.SWEEP_APPLY_BOOT_ID = "apply-session-test-boot";
   const plan = await fixture();
   expect(readApplyLockStatus().held).toBe(false);
   const session = beginApplySession(plan, "js");
@@ -156,6 +169,39 @@ test("lock diagnostics report the live owner without releasing or replaying it",
     session.close();
   }
   expect(readApplyLockStatus().held).toBe(false);
+});
+
+test("registry lock diagnostics do not require apply-only owner fields", async () => {
+  process.env.SWEEP_APPLY_HOST_ID = "machine:apply-session-test-host";
+  process.env.SWEEP_APPLY_BOOT_ID = "apply-session-test-boot";
+  const plan = await fixture();
+  const session = beginApplySession(plan, "js");
+  try {
+    const authority = process.env.SWEEP_APPLY_AUTHORITY_DIR!;
+    const sessionLock = readdirSync(join(authority, "sessions")).find((name) =>
+      name.endsWith(".lock"),
+    )!;
+    const owner = JSON.parse(
+      readFileSync(join(authority, "sessions", sessionLock, "owner.json"), "utf8"),
+    ) as Record<string, unknown>;
+    owner.kind = "registry";
+    delete owner.journalPath;
+    delete owner.targetDir;
+    const registryLock = join(authority, "registry.lock");
+    mkdirSync(registryLock);
+    writeFileSync(join(registryLock, "owner.json"), JSON.stringify(owner));
+
+    const status = readApplyLockStatuses().find((lock) => lock.kind === "registry");
+    expect(status).toMatchObject({
+      processStatus: "running",
+      owner: { pid: process.pid, sessionId: owner.sessionId },
+    });
+    expect(status?.detail).toBeUndefined();
+    expect(status?.owner?.journalPath).toBeUndefined();
+    expect(status?.owner?.targetDir).toBeUndefined();
+  } finally {
+    session.close();
+  }
 });
 
 test.skipIf(process.platform === "win32")(
