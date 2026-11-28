@@ -38,11 +38,12 @@ jobs:
           BUILD_NATIVE_INPUT: ${{ inputs.build_native }}
         run: |
           needs_native="false"
-          # In prerelease mode applied changeset files remain in the repo.
+          # Changesets v2 left applied files in the root; v3 moves them into
+          # .changeset/pre/. Only unapplied root files start a version PR.
           pending="$(node -e '
             const fs = require("fs");
             const pre = fs.existsSync(".changeset/pre.json") ? JSON.parse(fs.readFileSync(".changeset/pre.json", "utf8")) : null;
-            const applied = new Set(pre?.mode === "pre" ? pre.changesets : []);
+            const applied = new Set(pre?.mode === "pre" && Array.isArray(pre.changesets) ? pre.changesets : []);
             console.log(fs.readdirSync(".changeset").some(f => f.endsWith(".md") && f !== "README.md" && !applied.has(f.slice(0, -3))) ? "true" : "false");
           ')"
           version="$(node -p "require('./apps/cli/package.json').version")"
@@ -141,13 +142,15 @@ jobs:
         run: |
           run_changesets="false"
 
-          for file in .changeset/*.md; do
-            [ -e "$file" ] || continue
-            if [ "$(basename "$file")" != "README.md" ]; then
-              run_changesets="true"
-              break
-            fi
-          done
+          pending="$(node -e '
+            const fs = require("fs");
+            const pre = fs.existsSync(".changeset/pre.json") ? JSON.parse(fs.readFileSync(".changeset/pre.json", "utf8")) : null;
+            const applied = new Set(pre?.mode === "pre" && Array.isArray(pre.changesets) ? pre.changesets : []);
+            console.log(fs.readdirSync(".changeset").some(f => f.endsWith(".md") && f !== "README.md" && !applied.has(f.slice(0, -3))) ? "true" : "false");
+          ')"
+          if [ "$pending" = "true" ]; then
+            run_changesets="true"
+          fi
 
           if [ "${{ needs.release-intent.outputs.needs_native_build }}" = "true" ]; then
             run_changesets="true"
@@ -171,16 +174,17 @@ jobs:
       - name: Create release PR or publish
         id: release
         if: steps.changesets.outputs.run == 'true'
-        # Action v1 supports our CLI v2; action v2 requires CLI v3.
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
+        # Action v2 requires CLI v3. Tags stay disabled here because
+        # publish-release.ts creates scoped tags only at the proven npm gitHead.
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          version: bun run version
-          publish: bun run scripts/publish-release.ts
-          commit: "chore: version packages"
-          title: "chore: version packages"
-          createGithubReleases: false
+          version-script: bun run version
+          publish-script: bun run scripts/publish-release.ts
+          commit-message: "chore: version packages"
+          pr-title: "chore: version packages"
+          create-github-releases: false
+          push-git-tags: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SWEEP_RELEASE_REQUIRES_NATIVE: "true"
 
       # Changesets uses package@version. Keep the public binary/download tag as

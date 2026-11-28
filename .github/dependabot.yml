@@ -10,7 +10,7 @@ updates:
       actions:
         patterns: ["*"]
     ignore:
-      # v2 requires Changesets CLI v3; the repo is on CLI v2. Move both together.
+      # Action major versions track Changesets CLI major versions; move them together.
       - dependency-name: changesets/action
         update-types: ["version-update:semver-major"]
 

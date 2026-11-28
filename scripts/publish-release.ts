@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Release publish orchestration for changesets/action `publish` command.
+ * Release publish orchestration for changesets/action `publish-script` command.
  *
  * 1. Run prepublishOnly (check, build, preflight)
  * 2. Publish native `@kitsunekode/sweep-engine-*` packages (when packed under native-packages/)
