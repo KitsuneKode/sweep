@@ -48,7 +48,7 @@ export type NpmRunner = (args: string[], options?: { interactive?: boolean }) =>
 
 export interface BootstrapFailure {
   name: string;
-  step: "publish" | "trust";
+  step: "lookup" | "publish" | "trust";
   reason: string;
 }
 
@@ -255,13 +255,38 @@ export function checkAlreadyTrusted(
 }
 
 /** Latest published version, or null when the package does not exist. */
-function publishedVersion(name: string, runNpm: NpmRunner): string | null {
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const NOT_FOUND_RE = /\bE404\b|404 Not Found|is not in this registry/i;
+
+export type PublishedVersionProbe =
+  | { status: "found"; version: string }
+  | { status: "not_found" }
+  | { status: "error"; reason: string };
+
+export function probePublishedVersion(name: string, runNpm: NpmRunner): PublishedVersionProbe {
   const result = runNpm(["view", name, "version"], { interactive: false });
+  const stdout = result.stdout.trim();
+  const stderr = result.stderr.trim();
   if (result.status !== 0) {
-    return null;
+    const combined = `${stdout}\n${stderr}`;
+    if (NOT_FOUND_RE.test(combined)) {
+      return { status: "not_found" };
+    }
+    return {
+      status: "error",
+      reason:
+        combined.trim() || `npm view ${name} version exited with status ${String(result.status)}`,
+    };
   }
-  const version = result.stdout.trim();
-  return version.length > 0 ? version : null;
+  if (!stdout || !SEMVER_RE.test(stdout)) {
+    return {
+      status: "error",
+      reason: stdout
+        ? `unexpected npm view ${name} version output: ${JSON.stringify(stdout)}`
+        : `npm view ${name} version returned empty output with exit status 0`,
+    };
+  }
+  return { status: "found", version: stdout };
 }
 
 function writePlaceholder(dir: string, name: string, os: string, cpu: string, libc?: string): void {
@@ -321,10 +346,15 @@ export function runBootstrap(options: BootstrapOptions = {}): BootstrapResult {
 
   try {
     for (const platform of platforms) {
-      const existing = publishedVersion(platform.npmName, runNpm);
-      if (existing) {
+      const probe = probePublishedVersion(platform.npmName, runNpm);
+      if (probe.status === "error") {
+        error(`error: failed to inspect ${platform.npmName} on npm: ${probe.reason}`);
+        failed.push({ name: platform.npmName, step: "lookup", reason: probe.reason });
+        continue;
+      }
+      if (probe.status === "found") {
         publishedOnNpm.add(platform.npmName);
-        log(`exists   ${platform.npmName} (${existing})`);
+        log(`exists   ${platform.npmName} (${probe.version})`);
         continue;
       }
       log(`missing  ${platform.npmName}`);
@@ -333,13 +363,28 @@ export function runBootstrap(options: BootstrapOptions = {}): BootstrapResult {
       missing.push({ name: platform.npmName, dir });
     }
 
-    const cliVersion = publishedVersion(CLI_PACKAGE, runNpm);
-    if (cliVersion) {
+    const cliProbe = probePublishedVersion(CLI_PACKAGE, runNpm);
+    if (cliProbe.status === "error") {
+      error(`error: failed to inspect ${CLI_PACKAGE} on npm: ${cliProbe.reason}`);
+      failed.push({ name: CLI_PACKAGE, step: "lookup", reason: cliProbe.reason });
+    } else if (cliProbe.status === "found") {
       publishedOnNpm.add(CLI_PACKAGE);
+      log(`exists   ${CLI_PACKAGE} (${cliProbe.version})`);
+    } else {
+      log(`MISSING  ${CLI_PACKAGE}`);
     }
-    log(
-      `${cliVersion ? "exists  " : "MISSING "} ${CLI_PACKAGE}${cliVersion ? ` (${cliVersion})` : ""}`,
-    );
+
+    if (failed.length > 0) {
+      error(`\n${failed.length} lookup(s) failed; aborting without registry changes.`);
+      return {
+        exitCode: 1,
+        dryRun: !publishMissing && !configureTrust,
+        published,
+        trusted,
+        alreadyTrusted,
+        failed,
+      };
+    }
 
     if (!publishMissing && !configureTrust) {
       log(
@@ -362,7 +407,10 @@ export function runBootstrap(options: BootstrapOptions = {}): BootstrapResult {
     if (publishMissing) {
       for (const entry of missing) {
         log(`\npublishing ${entry.name}@${PLACEHOLDER_VERSION}...`);
-        const result = runNpm(["publish", entry.dir, "--access", "public"], { interactive: true });
+        const result = runNpm(
+          ["publish", entry.dir, "--access", "public", "--tag", "placeholder"],
+          { interactive: true },
+        );
         if (result.status !== 0) {
           error(`error: failed to publish ${entry.name}`);
           failed.push({
@@ -380,14 +428,23 @@ export function runBootstrap(options: BootstrapOptions = {}): BootstrapResult {
     if (configureTrust) {
       for (const name of allPackages) {
         // A package that never got published cannot carry a trusted publisher yet.
-        if (!publishedOnNpm.has(name) && !publishedVersion(name, runNpm)) {
-          error(`skip: ${name} is not on npm yet, so it cannot be trusted`);
-          failed.push({
-            name,
-            step: "trust",
-            reason: "package is not published on npm",
-          });
-          continue;
+        if (!publishedOnNpm.has(name)) {
+          const probe = probePublishedVersion(name, runNpm);
+          if (probe.status === "error") {
+            error(`error: failed to inspect ${name} on npm: ${probe.reason}`);
+            failed.push({ name, step: "lookup", reason: probe.reason });
+            continue;
+          }
+          if (probe.status === "not_found") {
+            error(`skip: ${name} is not on npm yet, so it cannot be trusted`);
+            failed.push({
+              name,
+              step: "trust",
+              reason: "package is not published on npm",
+            });
+            continue;
+          }
+          publishedOnNpm.add(name);
         }
 
         const trustState = checkAlreadyTrusted(name, runNpm);

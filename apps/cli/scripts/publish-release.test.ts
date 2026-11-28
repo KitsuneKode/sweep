@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  alreadyPublished,
   collectPublishTargets,
   ensureScopedTagAtPublishedCommit,
   readNpmPackageRecord,
@@ -243,14 +244,15 @@ describe("publish-release no-op gate vs strict CI requirement", () => {
   });
 
   test("no-op path still creates missing scoped tag only under existing gitHead rules and refuses invalid gitHead", async () => {
-    const logs: string[] = [];
+    const logsAtPublished: string[] = [];
     let ciCalled = false;
 
-    const created = await runPublishRelease({
+    const createdAtHead = await runPublishRelease({
       repoRoot: process.cwd(),
       skipNative: false,
       requiresNative: true,
       version: "0.5.4",
+      headSha: SHA_PUBLISHED,
       isAlreadyPublished: () => true,
       requireCi: async () => {
         ciCalled = true;
@@ -259,16 +261,41 @@ describe("publish-release no-op gate vs strict CI requirement", () => {
       executePublish: async () => {
         throw new Error("should not publish");
       },
-      log: (msg) => logs.push(msg),
+      log: (msg) => logsAtPublished.push(msg),
     });
 
     expect(ciCalled).toBe(false);
-    expect(created.status).toBe("noop");
-    if (created.status === "noop") {
-      expect(created.tagAction).toBe("create");
+    expect(createdAtHead.status).toBe("noop");
+    if (createdAtHead.status === "noop") {
+      expect(createdAtHead.tagAction).toBe("create");
     }
-    expect(logs.join("\n")).toContain("New tag:  @kitsunekode/sweep@0.5.4");
-    expect(logs.join("\n")).toContain("nothing to publish");
+    expect(logsAtPublished.join("\n")).toContain("New tag:  @kitsunekode/sweep@0.5.4");
+    expect(logsAtPublished.join("\n")).toContain("nothing to publish");
+
+    // When main moved past the published commit, creating the missing historical tag must
+    // NOT emit Changesets' `New tag:` line (which would trip reconcile-release.ts).
+    const logsAhead: string[] = [];
+    const createdOffHead = await runPublishRelease({
+      repoRoot: process.cwd(),
+      skipNative: false,
+      requiresNative: true,
+      version: "0.5.4",
+      headSha: "d".repeat(40),
+      isAlreadyPublished: () => true,
+      requireCi: async () => {
+        ciCalled = true;
+      },
+      ensureScopedTag: () => ({ action: "create", targetCommit: SHA_PUBLISHED }),
+      executePublish: async () => {
+        throw new Error("should not publish");
+      },
+      log: (msg) => logsAhead.push(msg),
+    });
+
+    expect(createdOffHead.status).toBe("noop");
+    expect(logsAhead.join("\n")).not.toContain("New tag:");
+    expect(logsAhead.join("\n")).toContain("Recovered missing tag @kitsunekode/sweep@0.5.4");
+    expect(logsAhead.join("\n")).toContain("nothing to publish");
 
     // Tag integrity failure (e.g. legacy missing gitHead) must still fail on no-op.
     await expect(
@@ -348,4 +375,42 @@ describe("publish-release no-op gate vs strict CI requirement", () => {
       unpublished: ["@kitsunekode/sweep"],
     });
   });
+
+  test.skipIf(process.platform === "win32")(
+    "alreadyPublished distinguishes E404 from registry errors and malformed npm view JSON",
+    () => {
+      const repo404 = createTempRepoWithMockNpm(
+        'echo "npm error code E404" >&2\necho "npm error 404 Not Found" >&2\nexit 1',
+      );
+      try {
+        expect(alreadyPublished("@kitsunekode/sweep", "0.5.4", repo404.env)).toBe(false);
+        expect(readNpmPackageRecord("@kitsunekode/sweep", "0.5.4", repo404.env)).toEqual({
+          status: "not_found",
+        });
+      } finally {
+        rmSync(repo404.root, { recursive: true, force: true });
+      }
+
+      const repo500 = createTempRepoWithMockNpm(
+        'echo "npm error code E500" >&2\necho "npm error 500 Internal Server Error" >&2\nexit 1',
+      );
+      try {
+        expect(() => alreadyPublished("@kitsunekode/sweep", "0.5.4", repo500.env)).toThrow(/E500/);
+        expect(readNpmPackageRecord("@kitsunekode/sweep", "0.5.4", repo500.env).status).toBe(
+          "error",
+        );
+      } finally {
+        rmSync(repo500.root, { recursive: true, force: true });
+      }
+
+      const repoMalformed = createTempRepoWithMockNpm('printf "not valid json"');
+      try {
+        expect(readNpmPackageRecord("@kitsunekode/sweep", "0.5.4", repoMalformed.env).status).toBe(
+          "error",
+        );
+      } finally {
+        rmSync(repoMalformed.root, { recursive: true, force: true });
+      }
+    },
+  );
 });

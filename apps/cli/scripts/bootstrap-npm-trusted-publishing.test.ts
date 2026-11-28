@@ -6,6 +6,7 @@ import {
   WORKFLOW,
   hasMatchingGitHubTrust,
   parseTrustListOutput,
+  probePublishedVersion,
   runBootstrap,
   type NpmCommandResult,
   type NpmRunner,
@@ -234,6 +235,11 @@ describe("bootstrap-npm-trusted-publishing", () => {
     expect(errors).toEqual([]);
 
     // npm trust github must only be called for the untrusted package, with --allow-publish.
+    const publishCalls = calls.filter((c) => c[0] === "publish");
+    expect(publishCalls).toHaveLength(1);
+    expect(publishCalls[0]).toContain("--tag");
+    expect(publishCalls[0]).toContain("placeholder");
+
     const trustGithubCalls = calls.filter((c) => c[0] === "trust" && c[1] === "github");
     expect(trustGithubCalls).toEqual([
       [
@@ -343,5 +349,104 @@ describe("bootstrap-npm-trusted-publishing", () => {
       "@kitsunekode/sweep-engine-linux-64-musl:trust",
     ]);
     expect(errors.length).toBeGreaterThan(0);
+  });
+
+  test("probePublishedVersion distinguishes E404 from registry errors and malformed output, and aborts before publish", () => {
+    expect(
+      probePublishedVersion(CLI_PACKAGE, () => ({
+        status: 1,
+        stdout: "",
+        stderr: "npm error code E404\nnpm error 404 Not Found",
+      })),
+    ).toEqual({ status: "not_found" });
+
+    expect(
+      probePublishedVersion(CLI_PACKAGE, () => ({
+        status: 1,
+        stdout: "",
+        stderr: "npm error code E500\nnpm error Internal Server Error",
+      })).status,
+    ).toBe("error");
+
+    for (const badStdout of ["", "   \n", "<html>bad gateway</html>", "0.5.3 extra"]) {
+      expect(
+        probePublishedVersion(CLI_PACKAGE, () => ({
+          status: 0,
+          stdout: badStdout,
+          stderr: "",
+        })).status,
+      ).toBe("error");
+    }
+
+    const calls: string[][] = [];
+    const errors: string[] = [];
+    const errorResult = runBootstrap({
+      publishMissing: true,
+      configureTrust: true,
+      platforms: TEST_PLATFORMS,
+      runNpm: (args) => {
+        calls.push(args);
+        if (args[0] === "view" && args[1] === "@kitsunekode/sweep-engine-linux-64") {
+          return { status: 1, stdout: "", stderr: "E500" };
+        }
+        return { status: 1, stdout: "", stderr: "E404" };
+      },
+      log: () => {},
+      error: (msg) => errors.push(msg),
+    });
+
+    expect(errorResult.exitCode).toBe(1);
+    expect(errorResult.published).toEqual([]);
+    expect(errorResult.failed).toEqual([
+      {
+        name: "@kitsunekode/sweep-engine-linux-64",
+        step: "lookup",
+        reason: "E500",
+      },
+    ]);
+    expect(calls.some((c) => c[0] === "publish")).toBe(false);
+    expect(calls.some((c) => c[0] === "trust")).toBe(false);
+    expect(errors.join("\n")).toContain("E500");
+
+    const malformedCalls: string[][] = [];
+    const malformedResult = runBootstrap({
+      publishMissing: true,
+      configureTrust: false,
+      platforms: [TEST_PLATFORMS[0]!],
+      runNpm: (args) => {
+        malformedCalls.push(args);
+        return { status: 0, stdout: "<html>error</html>", stderr: "" };
+      },
+      log: () => {},
+      error: () => {},
+    });
+    expect(malformedResult.exitCode).toBe(1);
+    expect(malformedResult.published).toEqual([]);
+    expect(malformedCalls.some((c) => c[0] === "publish")).toBe(false);
+  });
+
+  test("hasMatchingGitHubTrust rejects wrong repo, wrong workflow, and non-github providers", () => {
+    expect(
+      hasMatchingGitHubTrust([
+        {
+          type: "gitlab",
+          repository: REPO,
+          file: WORKFLOW,
+          permissions: ["createPackage"],
+        },
+        {
+          type: "github",
+          repository: "OtherOrg/sweep",
+          file: WORKFLOW,
+          permissions: ["createPackage"],
+        },
+        {
+          type: "github",
+          repository: REPO,
+          file: "other.yml",
+          permissions: ["createPackage"],
+        },
+      ]),
+    ).toBe(false);
   });
 });
