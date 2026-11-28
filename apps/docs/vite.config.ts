@@ -37,7 +37,7 @@ export default defineConfig({
         autoStaticPathsDiscovery: false,
         failOnError: true,
       },
-      pages: ["/", ...contentPaths(contentDir)].map((path) => ({
+      pages: ["/", "/integrations", ...contentPaths(contentDir)].map((path) => ({
         path,
         prerender: { enabled: true },
       })),

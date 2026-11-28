@@ -7,7 +7,10 @@ export const Route = createFileRoute("/sitemap.xml")({
       GET: () =>
         __DOCS_SITE_URL__
           ? new Response(
-              sitemap(["/", ...source.getPages().map((page) => page.url)], __DOCS_SITE_URL__),
+              sitemap(
+                ["/", "/integrations", ...source.getPages().map((page) => page.url)],
+                __DOCS_SITE_URL__,
+              ),
               {
                 headers: {
                   "Content-Type": "application/xml; charset=utf-8",
