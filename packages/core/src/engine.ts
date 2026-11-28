@@ -114,6 +114,11 @@ export interface ApplyPlanOptions {
   trashDir?: string;
   /** Scan root used to lay out `trashDir`; required with `trashDir`. */
   trashRoot?: string;
+  /**
+   * Native engine only: runs synchronously after spawn and before the child
+   * receives input. Throwing kills the child and refuses the apply.
+   */
+  onEngineSpawn?: (pid: number, executable: string) => void;
 }
 
 export async function applyPlan(
@@ -388,6 +393,7 @@ export async function applyPlanWithBackend(
       const candidate = byId.get(id);
       if (candidate) options.onActivity?.(candidate, removedEntries);
     },
+    options.onEngineSpawn,
   );
   const deletedIds = new Set(
     report.outcomes

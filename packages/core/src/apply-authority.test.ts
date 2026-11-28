@@ -1,0 +1,343 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { removeProvenStaleApplyLocks, type ApplyOwnerIdentity } from "./apply-authority.js";
+import { beginApplySession } from "./apply-session.js";
+import { scanToPlan } from "./engine.js";
+import { DEFAULT_CONFIG } from "./config.js";
+
+const roots: string[] = [];
+const oldConfig = process.env.SWEEP_CONFIG_DIR;
+const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
+const oldHost = process.env.SWEEP_APPLY_HOST_ID;
+afterEach(() => {
+  if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
+  else process.env.SWEEP_CONFIG_DIR = oldConfig;
+  if (oldAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+  else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
+  if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
+  else process.env.SWEEP_APPLY_HOST_ID = oldHost;
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "sweep-authority-"));
+  roots.push(root);
+  process.env.SWEEP_CONFIG_DIR = join(root, "config-a");
+  process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
+  return root;
+}
+
+function seedTarget(path: string): void {
+  mkdirSync(join(path, "node_modules"), { recursive: true });
+  writeFileSync(join(path, "node_modules", "payload"), "data");
+}
+
+async function planFor(target: string) {
+  seedTarget(target);
+  return (await scanToPlan(target, DEFAULT_CONFIG)).plan;
+}
+
+function ownerPaths(root: string): string[] {
+  const sessions = join(root, "authority", "sessions");
+  if (!existsSync(sessions)) return [];
+  return readdirSync(sessions)
+    .filter((name) => name.endsWith(".lock"))
+    .map((name) => join(sessions, name));
+}
+
+function onlyOwner(root: string): { path: string; owner: ApplyOwnerIdentity } {
+  const locks = ownerPaths(root);
+  expect(locks).toHaveLength(1);
+  return {
+    path: locks[0]!,
+    owner: JSON.parse(readFileSync(join(locks[0]!, "owner.json"), "utf8")),
+  };
+}
+
+function writeHolder(root: string): string {
+  const helper = join(root, "authority-holder.ts");
+  writeFileSync(
+    helper,
+    `import { acquireApplyAuthority } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [target, session, journal, backend] = process.argv.slice(2);
+try {
+  const lease = acquireApplyAuthority(target, session, journal, backend === "rust" ? "rust" : "js");
+  console.log("acquired");
+  setTimeout(() => { lease.release(); process.exit(0); }, 1200);
+} catch (error) {
+  console.error(error && error.refusalCode || error && error.message || String(error));
+  process.exit(2);
+}
+`,
+  );
+  return helper;
+}
+
+function spawnHolder(
+  root: string,
+  target: string,
+  envExtra: Record<string, string> = {},
+  backend: "js" | "rust" = "js",
+) {
+  const child = spawn(
+    process.execPath,
+    [writeHolder(root), target, randomUUID(), join(root, `journal-${randomUUID()}.jsonl`), backend],
+    {
+      env: {
+        ...process.env,
+        SWEEP_APPLY_AUTHORITY_DIR: join(root, "authority"),
+        ...envExtra,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  return {
+    pid: child.pid!,
+    async exit() {
+      return await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+        (resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", (code) => resolve({ code, stdout, stderr }));
+        },
+      );
+    },
+    async acquired() {
+      const deadline = Date.now() + 5000;
+      while (!stdout.includes("acquired")) {
+        if (stderr || child.exitCode !== null || Date.now() > deadline)
+          throw new Error(`holder did not acquire: stdout=${stdout} stderr=${stderr}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    },
+    kill(signal: NodeJS.Signals) {
+      child.kill(signal);
+    },
+  };
+}
+
+test("same canonical root conflicts across different config dirs, then releases", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  const plan = await planFor(target);
+  const first = beginApplySession(plan, "js");
+  process.env.SWEEP_CONFIG_DIR = join(root, "config-b");
+  expect(() => beginApplySession(plan, "js")).toThrow(/overlaps this canonical target/);
+  first.close();
+  const second = beginApplySession(plan, "js");
+  second.close();
+});
+
+test("ancestor and descendant canonical roots conflict while disjoint roots can run together", async () => {
+  const root = fixture();
+  const parentTarget = join(root, "parent");
+  const childTarget = join(parentTarget, "child");
+  const otherTarget = join(root, "other");
+  mkdirSync(childTarget, { recursive: true });
+  const parentPlan = await planFor(parentTarget);
+  const childPlan = await planFor(childTarget);
+  const otherPlan = await planFor(otherTarget);
+
+  const parent = beginApplySession(parentPlan, "js");
+  expect(() => beginApplySession(childPlan, "js")).toThrow(/overlaps this canonical target/);
+  const disjoint = beginApplySession(otherPlan, "js");
+  disjoint.close();
+  parent.close();
+
+  const child = beginApplySession(childPlan, "js");
+  expect(() => beginApplySession(parentPlan, "js")).toThrow(/overlaps this canonical target/);
+  child.close();
+});
+
+test.skipIf(process.platform === "win32")(
+  "symlink aliases of the same canonical root conflict",
+  async () => {
+    const root = fixture();
+    const real = join(root, "real");
+    const plan = await planFor(real);
+    const alias = join(root, "alias");
+    symlinkSync(real, alias, "dir");
+    const first = beginApplySession(plan, "js");
+    const aliasedPlan = { ...plan, targetDir: alias };
+    expect(() => beginApplySession(aliasedPlan, "js")).toThrow(/overlaps this canonical target/);
+    first.close();
+  },
+);
+
+test("two concurrent overlapping acquisitions admit exactly one owner", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  seedTarget(target);
+  const first = spawnHolder(root, target);
+  const second = spawnHolder(root, target);
+  const [a, b] = await Promise.all([first.exit(), second.exit()]);
+  expect([a.code, b.code].sort()).toEqual([0, 2]);
+  expect(a.stderr + b.stderr).toContain("apply_busy");
+}, 10_000);
+
+test("a crashed owner requires explicit proof, then guided takeover admits a new apply", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  const plan = await planFor(target);
+  const holder = spawnHolder(root, target);
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+
+  expect(() => beginApplySession(plan, "js")).toThrow(/overlaps this canonical target/);
+  expect(removeProvenStaleApplyLocks().removed).toHaveLength(1);
+  const next = beginApplySession(plan, "js");
+  next.close();
+}, 10_000);
+
+test("pid reuse with mismatched start or executable keeps the lock", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  const plan = await planFor(target);
+  const holder = spawnHolder(root, target);
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+  const lock = onlyOwner(root);
+  lock.owner.pid = process.pid;
+  lock.owner.processStartTicks = 1;
+  lock.owner.executable = join(root, "different-installed-sweep");
+  writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed).toHaveLength(0);
+  expect(result.kept[0]?.reason).toContain("uncertain");
+  expect(() => beginApplySession(plan, "js")).toThrow(/overlaps this canonical target/);
+}, 10_000);
+
+test("a known reboot boundary permits guided takeover but a different host does not", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  await planFor(target);
+
+  const crashed = spawnHolder(root, target);
+  await crashed.acquired();
+  crashed.kill("SIGKILL");
+  await crashed.exit();
+  let lock = onlyOwner(root);
+  lock.owner.bootId = randomUUID();
+  lock.owner.pid = process.pid;
+  writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+  expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
+
+  const foreign = spawnHolder(root, target, { SWEEP_APPLY_HOST_ID: "different-host" });
+  await foreign.acquired();
+  foreign.kill("SIGKILL");
+  await foreign.exit();
+  lock = onlyOwner(root);
+  expect(lock.owner.hostId).toBe("different-host");
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed).toHaveLength(0);
+  expect(result.kept[0]?.path).toBe(lock.path);
+}, 10_000);
+
+test.skipIf(process.platform === "win32")(
+  "a suspended owner is still live and is never taken over",
+  async () => {
+    const root = fixture();
+    const target = join(root, "project");
+    await planFor(target);
+    const holder = spawnHolder(root, target);
+    await holder.acquired();
+    holder.kill("SIGSTOP");
+    try {
+      const result = removeProvenStaleApplyLocks();
+      expect(result.removed).toHaveLength(0);
+      expect(result.kept[0]?.reason).toBe("owner is live");
+    } finally {
+      holder.kill("SIGCONT");
+      holder.kill("SIGKILL");
+      await holder.exit();
+    }
+  },
+  10_000,
+);
+
+test("a rust owner without a registered destructive child remains uncertain", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  const plan = await planFor(target);
+  const holder = spawnHolder(root, target, {}, "rust");
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed).toHaveLength(0);
+  expect(result.kept[0]?.reason).toContain("uncertain");
+  expect(() => beginApplySession(plan, "rust")).toThrow(/overlaps this canonical target/);
+}, 10_000);
+
+test("a rust owner is removable only after every registered destructive child is gone", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  await planFor(target);
+  const holder = spawnHolder(root, target, {}, "rust");
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+
+  const liveChild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+    stdio: "ignore",
+  });
+  try {
+    const lock = onlyOwner(root);
+    lock.owner.childProcesses = [
+      {
+        pid: liveChild.pid!,
+        executable: process.execPath,
+        recordedAt: new Date().toISOString(),
+      },
+    ];
+    writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+    expect(removeProvenStaleApplyLocks().removed).toHaveLength(0);
+    expect(removeProvenStaleApplyLocks().kept[0]?.reason).toBe("owner is live");
+  } finally {
+    liveChild.kill("SIGKILL");
+    await new Promise((resolve) => liveChild.once("close", resolve));
+  }
+
+  const lock = onlyOwner(root);
+  expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
+}, 10_000);
+
+test("changed uid and malformed owner records remain conservative", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  const plan = await planFor(target);
+  const holder = spawnHolder(root, target);
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+  const lock = onlyOwner(root);
+  lock.owner.uid = "elevated-or-different-user";
+  writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+  expect(removeProvenStaleApplyLocks().removed).toHaveLength(0);
+  expect(() => beginApplySession(plan, "js")).toThrow(/overlaps this canonical target/);
+
+  writeFileSync(join(lock.path, "owner.json"), "not json");
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed).toHaveLength(0);
+  expect(result.kept[0]?.reason).toContain("owner");
+}, 10_000);

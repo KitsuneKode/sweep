@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,15 +18,19 @@ import { DEFAULT_CONFIG } from "./config.js";
 
 const roots: string[] = [];
 const oldConfig = process.env.SWEEP_CONFIG_DIR;
+const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
+  if (oldAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+  else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-session-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config");
+  process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   mkdirSync(join(root, "project", "node_modules"), { recursive: true });
   writeFileSync(join(root, "project", "node_modules", "keep"), "data");
   return (await scanToPlan(join(root, "project"), DEFAULT_CONFIG)).plan;
@@ -39,7 +44,7 @@ test("an unfinished durable intent recovers as unknown and never retries deletio
     expect(recovered.complete).toBe(false);
     expect(recovered.candidates.map((c) => c.status)).toEqual(["unknown"]);
     expect(readFileSync(join(plan.candidates[0]!.path, "keep"), "utf8")).toBe("data");
-    expect(() => beginApplySession(plan, "rust")).toThrow("apply lock");
+    expect(() => beginApplySession(plan, "rust")).toThrow("overlaps this canonical target");
   } finally {
     session.close();
   }
@@ -137,7 +142,11 @@ test("lock diagnostics report the live owner without releasing or replaying it",
       pid: process.pid,
       processStatus: "running",
     });
-    expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(true);
+    expect(
+      readdirSync(join(process.env.SWEEP_APPLY_AUTHORITY_DIR!, "sessions")).some((name) =>
+        name.endsWith(".lock"),
+      ),
+    ).toBe(true);
   } finally {
     session.close();
   }

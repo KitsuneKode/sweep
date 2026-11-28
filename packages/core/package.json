@@ -22,6 +22,7 @@
     "./rust-engine": "./src/rust-engine.ts",
     "./discovery-index": "./src/discovery-index.ts",
     "./apply-session": "./src/apply-session.ts",
+    "./apply-authority": "./src/apply-authority.ts",
     "./history": "./src/history.ts",
     "./native-platforms": "./src/native-platforms.ts"
   },

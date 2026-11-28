@@ -43,6 +43,7 @@ CLI flags / config
 - `sweep plan` - save a read-only reviewed scan plan
 - `sweep clean` - explicit cleanup entrypoint
 - `sweep recover --journal` - read-only intent and outcome inspection
+- `sweep apply-unlock` - explicit guided removal of only proven-stale apply locks
 - `sweep schema` - export the installed protocol schemas
 - `sweep apply --plan` - apply a saved plan with revalidation
 - `sweep ui` - OpenTUI interactive selection (TTY required)
@@ -339,6 +340,54 @@ the apply-time containment checks).
 The trash root is pinned by canonical path and exact filesystem identity.
 Recreating it at the same spelling fails before moving a candidate. These
 pathname rechecks narrow races; they do not create an atomic handle boundary.
+
+### Apply authority and overlap locks
+
+Apply journals remain in the selected config directory, but apply mutual
+exclusion does not. `beginApplySession` registers every armed apply in a
+per-user authority namespace independent of `SWEEP_CONFIG_DIR`:
+`$XDG_RUNTIME_DIR/sweep/apply-authority` when available, otherwise
+`$XDG_CACHE_HOME/sweep/apply-authority` on other POSIX systems,
+`~/Library/Caches/sweep/apply-authority` on macOS, and
+`%LOCALAPPDATA%\sweep\apply-authority` on Windows. Tests can override it
+with the absolute `SWEEP_APPLY_AUTHORITY_DIR`. POSIX authority directories
+must be private (`0700`); malformed or symlinked lock state is conservative
+evidence, never something apply treats as reusable.
+
+Registration scan-and-insert is serialized by an atomic `mkdir` registry
+mutex (`O_EXCL` directory creation). Session lock directories and owner
+records are created exclusively, and owner updates replace `owner.json` by
+atomic rename followed by directory sync where the platform supports it. The
+registry mutex is held only for the small overlap scan and insertion critical
+section. This protocol assumes local or POSIX-like filesystem atomicity;
+network filesystems with weak `mkdir`/rename semantics are outside the
+guarantee even though owner records still fail closed.
+
+Overlap is evaluated against canonical targets, not path spelling. Exact,
+ancestor, and descendant canonical paths conflict across different config
+directories. Symlink aliases canonicalize to the same target. Device+inode
+lineage is recorded as a second check so bind-mount or volume aliases that
+share a directory identity at disjoint path strings also conflict; placeholder
+zero inode identities never match. Disjoint roots are admitted concurrently.
+
+Every owner record carries a machine identity, boot identity, uid, pid,
+process-start evidence where the platform exposes it, executable path, journal
+path, target identity, and creation time. Linux uses machine-id, boot_id,
+`/proc` start ticks, and executable identity. macOS uses the I/O platform UUID
+and boot time when available; Windows uses the machine GUID and boot time when
+available. A hostname fallback is forensic metadata only and never proves a
+shared-filesystem lock is local. Before a native destructive child receives
+input, the host synchronously records its pid, start evidence, and executable
+in the owner record; failure to record kills the child before input.
+
+There is no automatic stale-lock deletion. `sweep apply-unlock` is the explicit
+user action. It removes a lock only when the owner is proven gone on the same
+strong machine identity and user: a known boot boundary, an in-process JS owner
+whose pid is absent, a non-destructive registry owner whose pid is absent, or a
+Rust owner whose host pid and every registered destructive child pid are absent.
+Live, suspended, cross-host, different-user, reused/uncertain pid, malformed,
+and unregistered-native-owner cases are kept. The command reports kept locks
+and exits as a warning when uncertainty remains.
 
 ### History
 

@@ -780,6 +780,7 @@ export async function applyPlanViaRust(
   onBegin?: (id: string) => void,
   onPreparing?: (id: string, completed: number, total: number) => void,
   onActivity?: (id: string, removedEntries: number) => void,
+  onEngineSpawn?: (pid: number, executable: string) => void,
 ): Promise<ApplyReport> {
   if (maxSizeBytes !== undefined && (!Number.isSafeInteger(maxSizeBytes) || maxSizeBytes < 0))
     throw new GuardrailError("Invalid native size ceiling; expected a nonnegative safe integer");
@@ -984,6 +985,7 @@ export async function applyPlanViaRust(
         verifySpawned: (pid) => {
           try {
             assertSpawnedEngine(pid, engine);
+            onEngineSpawn?.(pid, engine.path);
           } catch (error) {
             throw engineIdentityRefusal(error);
           }

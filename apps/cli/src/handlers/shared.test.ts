@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -44,6 +45,7 @@ afterAll(() => {
 
 const roots: string[] = [];
 const previousConfig = process.env.SWEEP_CONFIG_DIR;
+const previousAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
 
 test.skipIf(process.platform === "win32")(
   "CLI aliases and trailing separators resolve to one applicable target",
@@ -61,6 +63,8 @@ test.skipIf(process.platform === "win32")(
 afterEach(() => {
   if (previousConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = previousConfig;
+  if (previousAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+  else process.env.SWEEP_APPLY_AUTHORITY_DIR = previousAuthority;
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
@@ -69,6 +73,7 @@ async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-apply-ui-feedback-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config");
+  process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   const target = join(root, "project");
   for (const name of ["one/node_modules", "two/node_modules"]) {
     mkdirSync(join(target, name), { recursive: true });
@@ -77,6 +82,13 @@ async function fixture() {
   const { plan } = await scanToPlan(target, DEFAULT_CONFIG);
   plan.selectedCandidateIds = plan.candidates.map((candidate) => candidate.id);
   return plan;
+}
+
+function authorityLockCount(): number {
+  const sessions = join(process.env.SWEEP_APPLY_AUTHORITY_DIR!, "sessions");
+  return existsSync(sessions)
+    ? readdirSync(sessions).filter((name) => name.endsWith(".lock")).length
+    : 0;
 }
 
 test("quiet UI apply delivers progress and cancellation preserves unattempted entries", async () => {
@@ -97,7 +109,7 @@ test("quiet UI apply delivers progress and cancellation preserves unattempted en
   expect(result.report.deletedCount).toBe(0);
   expect(result.report.outcomes?.every((outcome) => outcome.status === "unattempted")).toBe(true);
   expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
-  expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(false);
+  expect(authorityLockCount()).toBe(0);
 });
 
 test("a failed feedback sink cannot change deletion outcomes or strand the apply lock", async () => {
@@ -111,7 +123,7 @@ test("a failed feedback sink cannot change deletion outcomes or strand the apply
   expect(result.report.deletedCount).toBe(2);
   expect(result.report.failedCount).toBe(0);
   expect(plan.candidates.every((candidate) => !existsSync(candidate.path))).toBe(true);
-  expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(false);
+  expect(authorityLockCount()).toBe(0);
 });
 
 test("size refusal leaves the source, selection and journal directory untouched", async () => {
@@ -163,7 +175,7 @@ test("an unavailable engine leaves a complete unattempted journal and releases i
       true,
     );
     expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
-    expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(false);
+    expect(authorityLockCount()).toBe(0);
   } finally {
     if (previousEngine === undefined) delete process.env.SWEEP_ENGINE_PATH;
     else process.env.SWEEP_ENGINE_PATH = previousEngine;
@@ -209,7 +221,50 @@ process.exit(4);
       );
       expect(existsSync(started)).toBe(false);
       expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
-      expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(false);
+      expect(authorityLockCount()).toBe(0);
+    } finally {
+      if (previousEngine === undefined) delete process.env.SWEEP_ENGINE_PATH;
+      else process.env.SWEEP_ENGINE_PATH = previousEngine;
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a native destructive child is registered in the owner record before it receives input",
+  async () => {
+    const plan = await fixture();
+    const root = dirname(plan.targetDir);
+    const engine = join(root, "engine");
+    const copiedOwner = join(root, "owner-copy.json");
+    writeFileSync(
+      engine,
+      `#!/usr/bin/env bun
+import {copyFileSync, readdirSync} from "node:fs";
+import {join} from "node:path";
+if (process.argv[2] === "--capabilities") {
+  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.exit(0);
+}
+if (process.argv[2] === "apply") {
+  const sessions = join(process.env.SWEEP_APPLY_AUTHORITY_DIR, "sessions");
+  const lock = readdirSync(sessions).find(name => name.endsWith(".lock"));
+  copyFileSync(join(sessions, lock, "owner.json"), ${JSON.stringify(copiedOwner)});
+}
+process.exit(4);
+`,
+    );
+    chmodSync(engine, 0o700);
+    const previousEngine = process.env.SWEEP_ENGINE_PATH;
+    process.env.SWEEP_ENGINE_PATH = engine;
+    try {
+      await expect(executePlanDeletion(plan, "rust", { quiet: true })).rejects.toThrow();
+      const owner = JSON.parse(readFileSync(copiedOwner, "utf8"));
+      expect(owner.engineBackend).toBe("rust");
+      expect(owner.childProcesses).toHaveLength(1);
+      expect(owner.childProcesses[0].pid).toBeGreaterThan(0);
+      expect(owner.childProcesses[0].executable).toBe(realpathSync(engine));
+      expect(authorityLockCount()).toBe(0);
+      expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
     } finally {
       if (previousEngine === undefined) delete process.env.SWEEP_ENGINE_PATH;
       else process.env.SWEEP_ENGINE_PATH = previousEngine;
@@ -250,7 +305,7 @@ test("lock contention refuses without changing either session or signal listener
       refusalCode: "apply_busy",
     });
     expect(signals.map((signal) => process.listenerCount(signal))).toEqual(listeners);
-    expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(true);
+    expect(authorityLockCount()).toBe(1);
     expect(plan.candidates.every((candidate) => existsSync(candidate.path))).toBe(true);
   } finally {
     owner.close();
