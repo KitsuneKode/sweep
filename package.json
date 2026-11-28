@@ -91,13 +91,14 @@
   "devEngines": {
     "packageManager": {
       "name": "bun",
-      "version": "1.4.2",
+      "version": "1.4.5",
       "onFail": "warn"
     },
     "runtime": {
       "name": "bun",
-      "version": ">=1.4.2",
+      "version": ">=1.4.5",
       "onFail": "warn"
     }
-  }
+  },
+  "packageManager": "bun@1.4.5"
 }
