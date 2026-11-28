@@ -74,7 +74,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Scoop (`kitsunekode/scoop-bucket`) and Linux musl standalone downloads will be
-available starting in `v0.5.4+`. Minimal Alpine installs need
+available starting in `v0.5.4+`. The AUR package `sweep-cli-bin` and
+`winget install KitsuneKode.sweep` will be available once the maintainer
+publishes those channels (see `packaging/aur/README.md` and
+`packaging/winget/README.md`). Minimal Alpine installs need
 `apk add libstdc++ libgcc` before running `install.sh` (only the native musl
 engine is static; the musl standalone executable links those two C++ runtime
 libraries dynamically).
