@@ -183,7 +183,10 @@ recursive removal (it may be partly or fully gone and has no failure path of its
 own); `unattempted` means that candidate was not scheduled. Schema-2 journals
 record `removed` or `trash` only for the exact candidate the engine removed,
 keep `covered`/`coveredBy` and `failed`/`coveredBy` as coverage, and end with
-exactly one terminal receipt sealed by a commit record. If that commit cannot be
+exactly one terminal receipt sealed by a commit record. A `trashMoves` entry
+with `durable: false` moved its payload to `destination` but could not make the
+move durable; its outcome is `failed` and the journal records it `unknown`
+with that destination. If that commit cannot be
 made durable, apply exits 4 with `apply_outcome_unknown` and keeps its lock.
 `stopped` is receipt-level session state, and `unknown` is recovery state when
 that receipt is absent, uncommitted or invalid. `recover` exits 0 only for a

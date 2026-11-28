@@ -210,7 +210,9 @@ and a commit record follows only after that sync succeeds. A receipt without its
 commit, or a journal the apply lock still references, never reads as complete.
 The receipt records whether the session stopped early. A selection inside a
 failed recursive removal is `failed`, never `unattempted`, and a selection
-covered by its parent's removal stays `covered` rather than certified removed. Inspect a journal with
+covered by its parent's removal stays `covered` rather than certified removed.
+A trash move whose directories cannot be synced is reported failed, and its
+journal keeps the destination with an `unknown` outcome. Inspect a journal with
 `sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`). The
 command reads receipts; it never restores, unlocks or retries deletion. An
 incomplete armed journal reports unknown outcomes. Unknown is a recovery state

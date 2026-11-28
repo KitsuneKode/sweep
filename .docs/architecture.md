@@ -410,19 +410,36 @@ further scheduling without killing the outcome/history path.
 ## Durable apply journals
 
 CLI apply writes a schema-versioned durable intent before mutation. The order
-is: take the apply lock (owner record synced), prune and admit under that lock,
+is: establish config-ancestry durability (below), take the apply lock (owner
+record synced, bounded to 64 KiB so every record the writer accepts is one a
+reader can parse), prune and admit under that lock,
 create the journal, write intent, candidates and `armed`, fsync the journal and
 its directory, then let the engine mutate. Afterwards the session writes one
 outcome per admitted candidate, fsyncs, writes exactly one terminal receipt,
 fsyncs, writes a `commit` record naming that receipt, fsyncs, and only then
 releases the lock. A receipt without its commit record is provisional, and a
 journal the lock still references is never complete: a crash or I/O error
-anywhere in that sequence recovers as unknown. If the commit fails the apply
-reports `apply_outcome_unknown` (exit 4) and keeps the lock.
+anywhere in that sequence recovers as unknown. The reference is keyed to the
+journal itself (the owner's session ID or the file's device and inode), never
+only to a path spelling, so an alias of the same journal (a symlinked config
+directory) cannot certify it. A held lock whose owner record is unreadable may
+name any journal, so it makes every journal incomplete. If the commit fails
+the apply reports `apply_outcome_unknown` (exit 4) and keeps the lock.
+
+Config-ancestry durability is sticky state. Until `.ancestry-durable` exists in
+the config root, every apply syncs the root's parent and each ancestor up to
+and including the first directory this user does not own, and refuses before
+arming if any sync fails. The marker is written and synced only after those
+syncs succeed, so a failed or crashed first run cannot be bypassed by a retry
+that finds the directory already present.
 
 Schema-2 outcomes are `removed`, `trash`, `covered` (with `coveredBy`),
 `failed` (with `coveredBy` when the selection sat inside a failed recursive
-removal) and `unattempted`. Physical removal is certified only for the exact
+removal), `unattempted`, and `unknown`. The writer records `unknown` only for
+a trash rename that happened but whose directories could not be synced; its
+`trash_move` keeps the destination with `durable: false`. A committed journal
+holding such an outcome reports `uncertain`, makes `recover` exit 5 and is
+never pruned. Physical removal is certified only for the exact
 candidate the engine removed; a covered selection may have moved out of its
 parent first. Receipts are rejected unless coverage points at a real completed
 (or failed) operation and every `trash` outcome matches exactly one move
@@ -436,6 +453,11 @@ inventories journal health.
 
 Both engines sync the parent directory of every removed or moved entry before
 reporting it, so a reported removal cannot roll back behind a durable receipt.
+The directory is pinned before the mutation (an open descriptor; on Linux the
+Rust engine's own `openat2` parent), and after it the engine checks the name
+still resolves to that inode, then syncs the pinned descriptor. A directory
+replaced in between, or a failed sync, reports the entry `failed` (for trash,
+the move above with `durable: false`), never `deleted`.
 Residuals: Windows cannot sync directories through these APIs and relies on
 NTFS metadata journaling (file data still reaches FlushFileBuffers); on macOS
 the Rust engine's directory syncs use F_FULLFSYNC, but Bun's fsync for the JS

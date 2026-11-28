@@ -905,6 +905,26 @@ fn delete_entry(
             on_activity,
         )
     })();
+    // Pin the parent before mutating: the directory synced afterwards must be
+    // the one the removal changed, never a replacement under the same name.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let pinned_parent = match path.parent().map(fs::File::open) {
+        Some(Ok(dir)) => dir,
+        Some(Err(err)) => {
+            return Err(path_failure(
+                &entry.path,
+                classify_io_error(&err),
+                err.to_string(),
+            ))
+        }
+        None => {
+            return Err(path_failure(
+                &entry.path,
+                FailureReasonCode::FilesystemError,
+                "missing candidate parent".to_owned(),
+            ))
+        }
+    };
     #[cfg(not(target_os = "linux"))]
     let result = if entry.is_symlink {
         fs::remove_file(path).or_else(|err| {
@@ -941,23 +961,30 @@ fn delete_entry(
         }
     });
     // Linux syncs the pinned parent descriptor inside RemovalRoot. Elsewhere,
-    // sync the parent by path so a power loss cannot roll back a removal the
-    // journal receipt later certifies. std's sync_all is F_FULLFSYNC on Apple
+    // sync the parent pinned before the removal, after checking its name still
+    // resolves to it, so a power loss cannot roll back a removal the journal
+    // receipt later certifies. std's sync_all is F_FULLFSYNC on Apple
     // platforms. Windows cannot open a directory handle for flushing through
     // std; NTFS journals its metadata, and that residual is documented.
     #[cfg(all(unix, not(target_os = "linux")))]
     let result = result.and_then(|()| {
+        use std::os::unix::fs::MetadataExt;
         let parent = path
             .parent()
             .ok_or_else(|| std::io::Error::other("missing candidate parent"))?;
-        fs::File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|err| {
-                std::io::Error::new(
-                    err.kind(),
-                    format!("removed, but the parent directory could not be synced ({err}); the removal may not survive a power loss"),
-                )
-            })
+        let pinned = pinned_parent.metadata()?;
+        let named = fs::metadata(parent)?;
+        if (pinned.dev(), pinned.ino()) != (named.dev(), named.ino()) {
+            return Err(std::io::Error::other(
+                "removed, but the parent directory was replaced before it could be synced; its durability is unknown",
+            ));
+        }
+        pinned_parent.sync_all().map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("removed, but the parent directory could not be synced ({err}); the removal may not survive a power loss"),
+            )
+        })
     });
 
     result.map_err(|err| {
