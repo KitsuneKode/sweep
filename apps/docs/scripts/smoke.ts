@@ -25,7 +25,7 @@ async function paths(dir: string): Promise<string[]> {
   }
   return pages;
 }
-const pagePaths = ["/", ...(await paths(root))];
+const pagePaths = ["/", "/integrations", ...(await paths(root))];
 let preview = false;
 for (const path of pagePaths) {
   const html = await readFile(resolve(client, `.${path}`, "index.html"), "utf8");

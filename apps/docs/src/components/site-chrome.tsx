@@ -24,6 +24,9 @@ function PrimaryLinks({ onNavigate }: { onNavigate?: () => void }) {
       <Link to="/docs/$" params={{ _splat: "users/automation" }} onClick={onNavigate}>
         Automation
       </Link>
+      <Link to="/integrations" onClick={onNavigate}>
+        Integrations
+      </Link>
       <Link to="/docs/$" params={{ _splat: "developer/benchmarks" }} onClick={onNavigate}>
         Benchmarks
       </Link>
@@ -143,6 +146,9 @@ export function SiteFooter() {
           <section className="site-footer-column">
             <h2>Elsewhere</h2>
             <ul>
+              <li>
+                <Link to="/integrations">Integrations</Link>
+              </li>
               <li>
                 <a href="https://github.com/KitsuneKode/sweep">GitHub</a>
               </li>
