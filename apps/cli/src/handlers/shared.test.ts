@@ -46,6 +46,7 @@ afterAll(() => {
 const roots: string[] = [];
 const previousConfig = process.env.SWEEP_CONFIG_DIR;
 const previousAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
+const previousFault = process.env.SWEEP_FAULT_INJECTION;
 
 test.skipIf(process.platform === "win32")(
   "CLI aliases and trailing separators resolve to one applicable target",
@@ -65,6 +66,8 @@ afterEach(() => {
   else process.env.SWEEP_CONFIG_DIR = previousConfig;
   if (previousAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
   else process.env.SWEEP_APPLY_AUTHORITY_DIR = previousAuthority;
+  if (previousFault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
+  else process.env.SWEEP_FAULT_INJECTION = previousFault;
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
@@ -73,6 +76,7 @@ async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-apply-ui-feedback-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config");
+  process.env.SWEEP_FAULT_INJECTION = "1";
   process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   const target = join(root, "project");
   for (const name of ["one/node_modules", "two/node_modules"]) {

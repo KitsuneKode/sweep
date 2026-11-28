@@ -647,7 +647,6 @@ test("rust: an unavailable binary refuses before deletion and preserves the plan
 test.skipIf(process.platform === "win32")(
   "rust: an older engine cannot silently omit identity enforcement",
   async () => {
-    const { chmodSync } = await import("node:fs");
     mkdirSync(dir("node_modules"));
     const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
     const binary = dir("old-engine");

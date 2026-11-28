@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -27,12 +27,15 @@ import { DEFAULT_CONFIG } from "./config.js";
 const roots: string[] = [];
 const oldConfig = process.env.SWEEP_CONFIG_DIR;
 const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
+const oldFault = process.env.SWEEP_FAULT_INJECTION;
 const oldHost = process.env.SWEEP_APPLY_HOST_ID;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
   if (oldAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
   else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
+  if (oldFault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
+  else process.env.SWEEP_FAULT_INJECTION = oldFault;
   if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
   else process.env.SWEEP_APPLY_HOST_ID = oldHost;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -42,6 +45,7 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-authority-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config-a");
+  process.env.SWEEP_FAULT_INJECTION = "1";
   process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   return root;
 }
@@ -155,6 +159,22 @@ test("the default authority namespace does not depend on HOME or XDG shell overr
     process.env.XDG_CACHE_HOME = join(tmpdir(), "cache-two");
     process.env.HOME = join(tmpdir(), "home-two");
     expect(applyAuthorityDir()).toBe(first);
+    expect(first).not.toContain("home-one");
+    expect(first).not.toContain("home-two");
+    if (process.platform === "linux") {
+      let passwd = "";
+      try {
+        passwd = execFileSync("getent", ["passwd", String(process.getuid!())], {
+          encoding: "utf8",
+        }).trim();
+      } catch {
+        passwd = readFileSync("/etc/passwd", "utf8")
+          .split("\n")
+          .find((line) => Number(line.split(":")[2]) === process.getuid!())!;
+      }
+      const accountHome = passwd.split(":")[5]!;
+      expect(first).toBe(join(accountHome, ".local", "state", "sweep", "apply-authority"));
+    }
   } finally {
     for (const [key, value] of [
       ["SWEEP_APPLY_AUTHORITY_DIR", saved.override],
@@ -165,6 +185,25 @@ test("the default authority namespace does not depend on HOME or XDG shell overr
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test("the authority path override is refused without the explicit fault-injection gate", () => {
+  const root = mkdtempSync(join(tmpdir(), "sweep-authority-override-"));
+  roots.push(root);
+  const saved = {
+    authority: process.env.SWEEP_APPLY_AUTHORITY_DIR,
+    fault: process.env.SWEEP_FAULT_INJECTION,
+  };
+  try {
+    process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
+    delete process.env.SWEEP_FAULT_INJECTION;
+    expect(() => applyAuthorityDir()).toThrow(/test-only fault-injection override/);
+  } finally {
+    if (saved.authority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+    else process.env.SWEEP_APPLY_AUTHORITY_DIR = saved.authority;
+    if (saved.fault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
+    else process.env.SWEEP_FAULT_INJECTION = saved.fault;
   }
 });
 

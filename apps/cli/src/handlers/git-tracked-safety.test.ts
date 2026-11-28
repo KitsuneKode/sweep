@@ -127,6 +127,7 @@ function buildEngineEnv(
     ...process.env,
     SWEEP_CONFIG_DIR: configDir,
     XDG_CONFIG_HOME: configDir,
+    SWEEP_FAULT_INJECTION: "1",
     SWEEP_APPLY_AUTHORITY_DIR: join(configDir, "..", "apply-authority"),
     SWEEP_ENGINE_PATH:
       engine === "rust" ? RUST_PROBE.resolvedPath : join(root, "missing-sweep-engine"),

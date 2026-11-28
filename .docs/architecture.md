@@ -346,12 +346,19 @@ pathname rechecks narrow races; they do not create an atomic handle boundary.
 Apply journals remain in the selected config directory, but apply mutual
 exclusion does not. `beginApplySession` registers every armed apply in one
 stable per-user authority namespace independent of `SWEEP_CONFIG_DIR` and of
-shell-specific HOME/XDG overrides: `/var/tmp/sweep-apply-authority-<uid>` on
-POSIX systems and `%USERPROFILE%\AppData\Local\sweep\apply-authority` on
-Windows. Tests can override it with the absolute `SWEEP_APPLY_AUTHORITY_DIR`.
-POSIX authority directories must be private (`0700`) and owned by the current
-user; malformed or symlinked lock state is conservative evidence, never
-something apply treats as reusable.
+shell-specific HOME/XDG overrides. The account home comes from the
+operating-system account database rather than `$HOME` (the user profile comes
+from the Windows process token rather than `%USERPROFILE%`): Linux uses
+`<account-home>/.local/state/sweep/apply-authority`, macOS uses
+`<account-home>/Library/Application Support/sweep/apply-authority`, and
+Windows uses `<token-profile>/AppData/Local/sweep/apply-authority`. These are
+locations another local user cannot create before the victim, avoiding a
+world-writable-directory squatting denial of service. The absolute
+`SWEEP_APPLY_AUTHORITY_DIR` override exists only for tests and is refused
+unless `SWEEP_FAULT_INJECTION=1` is set explicitly. POSIX authority
+directories must be private (`0700`) and owned by the current user; malformed
+or symlinked lock state is conservative evidence, never something apply
+treats as reusable.
 
 Registration scan-and-insert is serialized by an atomic `mkdir` registry
 mutex (`O_EXCL` directory creation). Session lock directories and owner

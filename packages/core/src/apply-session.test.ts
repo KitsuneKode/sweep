@@ -19,17 +19,21 @@ import { DEFAULT_CONFIG } from "./config.js";
 const roots: string[] = [];
 const oldConfig = process.env.SWEEP_CONFIG_DIR;
 const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
+const oldFault = process.env.SWEEP_FAULT_INJECTION;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
   if (oldAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
   else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
+  if (oldFault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
+  else process.env.SWEEP_FAULT_INJECTION = oldFault;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-session-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config");
+  process.env.SWEEP_FAULT_INJECTION = "1";
   process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   mkdirSync(join(root, "project", "node_modules"), { recursive: true });
   writeFileSync(join(root, "project", "node_modules", "keep"), "data");

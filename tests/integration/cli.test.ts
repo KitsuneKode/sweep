@@ -57,6 +57,7 @@ function runCli(
     env: {
       ...process.env,
       SWEEP_CONFIG_DIR: dir("test-config"),
+      SWEEP_FAULT_INJECTION: "1",
       SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
       ...env,
     },
@@ -82,6 +83,7 @@ describe("CLI scan/apply", () => {
       env: {
         ...process.env,
         SWEEP_CONFIG_DIR: dir("test-config"),
+        SWEEP_FAULT_INJECTION: "1",
         SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
       },
     });
@@ -145,6 +147,7 @@ describe("CLI scan/apply", () => {
         env: {
           ...process.env,
           SWEEP_CONFIG_DIR: dir("test-config"),
+          SWEEP_FAULT_INJECTION: "1",
           SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
         },
       });
@@ -693,6 +696,7 @@ test.skipIf(process.platform === "win32")(
       env: {
         ...process.env,
         SWEEP_CONFIG_DIR: dir("config"),
+        SWEEP_FAULT_INJECTION: "1",
         SWEEP_APPLY_AUTHORITY_DIR: dir("authority"),
       },
     });

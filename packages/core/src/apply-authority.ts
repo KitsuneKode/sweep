@@ -16,7 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { hostname, homedir, userInfo } from "node:os";
+import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ApplyRefusedError, GuardrailError } from "./guardrails.js";
 
@@ -166,6 +166,8 @@ function processStartTicks(pid: number): number | undefined {
 function processStartTime(pid: number): string | undefined {
   try {
     if (process.platform === "darwin") {
+      const exact = darwinProcessEvidence(pid)?.start;
+      if (exact) return exact;
       const value = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
         encoding: "utf8",
         timeout: 500,
@@ -194,6 +196,14 @@ function processStartTime(pid: number): string | undefined {
 function processExecutable(pid: number): string | undefined {
   try {
     if (process.platform === "darwin") {
+      const exact = darwinProcessEvidence(pid)?.image;
+      if (exact) {
+        try {
+          return realpathSync(exact);
+        } catch {
+          return resolve(exact);
+        }
+      }
       // lsof uses the Darwin process-information interfaces to report the
       // text image. `ps comm` is only a command name and is not identity proof.
       const output = execFileSync("lsof", ["-Fn", "-p", String(pid), "-a", "-d", "txt"], {
@@ -230,6 +240,180 @@ function processExecutable(pid: number): string | undefined {
   return undefined;
 }
 
+let detectedAccountHome: string | undefined;
+let detectedWindowsAccountName: string | undefined;
+
+function homeFromPasswdText(text: string, uid: number): string | undefined {
+  for (const line of text.split("\n")) {
+    if (!line || line.startsWith("#")) continue;
+    const fields = line.split(":");
+    if (fields.length >= 6 && Number(fields[2]) === uid && fields[5] && isAbsolute(fields[5]!))
+      return fields[5];
+  }
+  return undefined;
+}
+
+const DARWIN_PROC_INFO_SCRIPT = String.raw`
+import ctypes
+import json
+import sys
+
+pid = int(sys.argv[1])
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+
+class ProcBsdinfo(ctypes.Structure):
+    _fields_ = [
+        ("pbi_flags", ctypes.c_uint32),
+        ("pbi_status", ctypes.c_uint32),
+        ("pbi_xstatus", ctypes.c_uint32),
+        ("pbi_pid", ctypes.c_uint32),
+        ("pbi_ppid", ctypes.c_uint32),
+        ("pbi_uid", ctypes.c_uint32),
+        ("pbi_gid", ctypes.c_uint32),
+        ("pbi_ruid", ctypes.c_uint32),
+        ("pbi_rgid", ctypes.c_uint32),
+        ("pbi_svuid", ctypes.c_uint32),
+        ("pbi_svgid", ctypes.c_uint32),
+        ("rfu_1", ctypes.c_uint32),
+        ("pbi_comm", ctypes.c_char * 16),
+        ("pbi_name", ctypes.c_char * 32),
+        ("pbi_nfiles", ctypes.c_uint32),
+        ("pbi_pgid", ctypes.c_uint32),
+        ("pbi_pjobc", ctypes.c_uint32),
+        ("e_tdev", ctypes.c_uint32),
+        ("e_tpgid", ctypes.c_uint32),
+        ("pbi_nice", ctypes.c_int32),
+        ("pbi_start_tvsec", ctypes.c_uint64),
+        ("pbi_start_tvusec", ctypes.c_uint64),
+    ]
+
+info = ProcBsdinfo()
+size = ctypes.sizeof(info)
+if lib.proc_pidinfo(pid, 3, 0, ctypes.byref(info), size) != size:
+    sys.exit(1)
+path = ctypes.create_string_buffer(4096)
+if lib.proc_pidpath(pid, path, len(path)) <= 0:
+    sys.exit(1)
+print(json.dumps({
+    "start": f"{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}",
+    "image": path.value.decode("utf-8", "surrogateescape"),
+}))
+`;
+
+function darwinProcessEvidence(pid: number): { start?: string; image?: string } | undefined {
+  if (process.platform !== "darwin") return undefined;
+  for (const python of ["/usr/bin/python3", "python3"]) {
+    try {
+      const out = execFileSync(python, ["-c", DARWIN_PROC_INFO_SCRIPT, String(pid)], {
+        encoding: "utf8",
+        timeout: 1500,
+      }).trim();
+      const parsed = JSON.parse(out) as { start?: unknown; image?: unknown };
+      return {
+        ...(typeof parsed.start === "string" ? { start: parsed.start } : {}),
+        ...(typeof parsed.image === "string" ? { image: parsed.image } : {}),
+      };
+    } catch {}
+  }
+  return undefined;
+}
+
+/** Home directory from the operating-system account database, never HOME.
+ * Bun's os.userInfo() currently follows HOME/USER for compatibility, so it is
+ * not acceptable authority evidence when the invoking shell environment is
+ * attacker-controlled or merely different between desktop and cron. */
+function accountHomeDir(): string {
+  if (detectedAccountHome) return detectedAccountHome;
+  if (process.platform === "win32") {
+    const commands = [`[Environment]::GetFolderPath('UserProfile')`];
+    for (const shell of [
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "powershell.exe",
+    ]) {
+      try {
+        const value = execFileSync(
+          shell,
+          ["-NoProfile", "-NonInteractive", "-Command", commands[0]!],
+          { encoding: "utf8", timeout: 1500 },
+        ).trim();
+        if (value && isAbsolute(value)) return (detectedAccountHome = value);
+      } catch {}
+    }
+    throw new GuardrailError(
+      "Could not resolve the Windows user profile from the account token; apply authority cannot be made private",
+    );
+  }
+  const uid = process.getuid?.();
+  if (uid === undefined)
+    throw new GuardrailError("Could not resolve the operating-system user id for apply authority");
+  if (process.platform === "linux") {
+    for (const getent of ["/usr/bin/getent", "/bin/getent"]) {
+      try {
+        const out = execFileSync(getent, ["passwd", String(uid)], {
+          encoding: "utf8",
+          timeout: 1000,
+        });
+        const home = homeFromPasswdText(out, uid);
+        if (home) return (detectedAccountHome = home);
+      } catch {}
+    }
+    try {
+      const home = homeFromPasswdText(readFileSync("/etc/passwd", "utf8"), uid);
+      if (home) return (detectedAccountHome = home);
+    } catch {}
+    throw new GuardrailError(
+      `Could not resolve uid ${uid} in the operating-system account database; apply authority cannot be made private`,
+    );
+  }
+  if (process.platform === "darwin") {
+    try {
+      const username = execFileSync("/usr/bin/id", ["-un"], {
+        encoding: "utf8",
+        timeout: 1000,
+      }).trim();
+      const out = execFileSync(
+        "/usr/bin/dscl",
+        [".", "-read", `/Users/${username}`, "NFSHomeDirectory"],
+        { encoding: "utf8", timeout: 1500 },
+      );
+      const match = out.match(/NFSHomeDirectory:\s*(.+)/);
+      const home = match?.[1]?.trim();
+      if (home && isAbsolute(home)) return (detectedAccountHome = home);
+    } catch {}
+    throw new GuardrailError(
+      `Could not resolve uid ${uid} in the macOS account database; apply authority cannot be made private`,
+    );
+  }
+  throw new GuardrailError(
+    `No operating-system account database resolver for ${process.platform}; apply authority cannot be made private`,
+  );
+}
+
+function windowsAccountName(): string {
+  if (detectedWindowsAccountName) return detectedWindowsAccountName;
+  for (const shell of [
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "powershell.exe",
+  ]) {
+    try {
+      const value = execFileSync(
+        shell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+        ],
+        { encoding: "utf8", timeout: 1500 },
+      ).trim();
+      if (value) return (detectedWindowsAccountName = value);
+    } catch {}
+  }
+  throw new GuardrailError(
+    "Could not resolve the Windows account name from the process token; apply authority cannot safely compare owners",
+  );
+}
+
 function currentExecutable(): string {
   try {
     return realpathSync(process.execPath);
@@ -239,13 +423,11 @@ function currentExecutable(): string {
 }
 
 function currentUid(): string {
-  try {
-    return process.platform === "win32"
-      ? userInfo().username
-      : String(process.getuid?.() ?? userInfo().username);
-  } catch {
-    return "unknown-user";
-  }
+  if (process.platform === "win32") return windowsAccountName();
+  const uid = process.getuid?.();
+  if (uid === undefined)
+    throw new GuardrailError("Could not resolve the operating-system user id for apply authority");
+  return String(uid);
 }
 
 function identity(kind: ApplyOwnerIdentity["kind"], sessionId: string): ApplyOwnerIdentity {
@@ -270,24 +452,29 @@ function identity(kind: ApplyOwnerIdentity["kind"], sessionId: string): ApplyOwn
 export function applyAuthorityDir(): string {
   const override = process.env.SWEEP_APPLY_AUTHORITY_DIR;
   if (override) {
+    if (process.env.SWEEP_FAULT_INJECTION !== "1")
+      throw new GuardrailError(
+        "SWEEP_APPLY_AUTHORITY_DIR is a test-only fault-injection override and is refused without SWEEP_FAULT_INJECTION=1",
+      );
     if (!isAbsolute(override))
       throw new GuardrailError("SWEEP_APPLY_AUTHORITY_DIR must be absolute");
     return override;
   }
-  if (process.platform === "win32") {
-    // The authority must be stable for one OS user even when HOME or cache
-    // environment variables differ between launching shells.
-    return join(homedir(), "AppData", "Local", "sweep", "apply-authority");
-  }
-  const uid = process.getuid?.() ?? userInfo().username;
-  return join("/var/tmp", `sweep-apply-authority-${uid}`);
+  const home = accountHomeDir();
+  if (process.platform === "win32")
+    return join(home, "AppData", "Local", "sweep", "apply-authority");
+  if (process.platform === "darwin")
+    return join(home, "Library", "Application Support", "sweep", "apply-authority");
+  return join(home, ".local", "state", "sweep", "apply-authority");
 }
 
 function ensurePrivateDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.isSymbolicLink())
-    throw new GuardrailError(`Unsafe apply authority directory: ${path}`);
+    throw new GuardrailError(
+      `Unsafe apply authority directory: ${path}; remove or replace this non-directory/symlink entry before applying`,
+    );
   if (process.platform !== "win32") {
     if ((stat.mode & 0o077) !== 0) {
       throw new GuardrailError(
@@ -295,7 +482,9 @@ function ensurePrivateDir(path: string): void {
       );
     }
     if (stat.uid !== process.getuid?.()) {
-      throw new GuardrailError(`Unsafe apply authority directory owner: ${path}`);
+      throw new GuardrailError(
+        `Unsafe apply authority directory owner: ${path}; it is owned by another user, so remove it or correct ownership before applying`,
+      );
     }
   }
 }
