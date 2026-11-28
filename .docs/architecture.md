@@ -401,7 +401,10 @@ identity. macOS uses the I/O platform UUID, boot time when available,
 `proc_pidinfo(PROC_PIDTBSDINFO)` start evidence, and `proc_pidpath` image
 evidence; Windows uses the machine GUID, boot time when available,
 `GetProcessTimes`-derived start evidence, and `QueryFullProcessImageName`
-image evidence. A live
+image evidence. Process proof uses direct `bun:ffi` kernel/libproc calls when
+available; the Node-compatibility fallback never resolves proof tools through
+PATH or the caller's working directory and uses only fixed system executable
+paths with a clean system environment and timeout. A live
 owner or destructive child is reported only when its start and image proofs
 match; otherwise proof remains uncertain. A hostname fallback is forensic
 metadata only and never proves a shared-filesystem lock is local. Before a

@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   acquireApplyAuthority,
   applyAuthorityDir,
@@ -522,6 +522,47 @@ test.skipIf(process.platform === "win32")(
       holder.kill("SIGKILL");
       await holder.exit();
     }
+  },
+  10_000,
+);
+
+test.skipIf(process.platform !== "darwin" && process.platform !== "win32")(
+  "owner proof never executes proof tools planted in PATH or the working directory",
+  async () => {
+    const root = fixture();
+    process.env.SWEEP_APPLY_HOST_ID = "machine:planted-proof-test";
+    process.env.SWEEP_APPLY_BOOT_ID = "planted-proof-boot";
+    const target = join(root, "project");
+    const plan = await planFor(target);
+    const planted = join(root, "planted-bin");
+    const marker = join(root, "planted-executed");
+    mkdirSync(planted);
+    for (const name of ["powershell.exe", "powershell", "python3", "lsof"]) {
+      writeFileSync(
+        join(planted, name),
+        `#!/bin/sh\necho executed >${JSON.stringify(marker)}\nexit 1\n`,
+      );
+      chmodSync(join(planted, name), 0o700);
+    }
+    const oldPath = process.env.PATH;
+    const oldCwd = process.cwd();
+    process.env.PATH = planted + delimiter + (oldPath ?? "");
+    process.chdir(planted);
+    try {
+      const session = beginApplySession(plan, "js");
+      try {
+        const result = removeProvenStaleApplyLocks();
+        expect(result.removed).toHaveLength(0);
+        expect(result.kept[0]?.reason).toBe("owner is live");
+      } finally {
+        session.close();
+      }
+    } finally {
+      process.chdir(oldCwd);
+      if (oldPath === undefined) delete process.env.PATH;
+      else process.env.PATH = oldPath;
+    }
+    expect(existsSync(marker)).toBe(false);
   },
   10_000,
 );

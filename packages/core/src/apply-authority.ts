@@ -16,6 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ApplyRefusedError, GuardrailError } from "./guardrails.js";
@@ -78,6 +79,32 @@ const ownerFile = "owner.json";
 let detectedHostId: string | undefined;
 let detectedBootId: string | undefined;
 
+const WINDOWS_SYSTEM_ROOT = "C:\\Windows";
+const WINDOWS_POWERSHELL = `${WINDOWS_SYSTEM_ROOT}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+const WINDOWS_SYSTEM32 = `${WINDOWS_SYSTEM_ROOT}\\System32`;
+
+/** System executable invocation for platforms where Node cannot use bun:ffi.
+ * Never resolve through PATH or the caller's cwd, never inherit a target-tree
+ * working directory, and use a minimal system-only environment. Nonstandard
+ * Windows system roots fail closed rather than trusting user-controlled env. */
+function execSystemFile(file: string, args: string[], timeout: number): string {
+  const windows = process.platform === "win32";
+  return execFileSync(file, args, {
+    encoding: "utf8",
+    timeout,
+    windowsHide: true,
+    cwd: windows ? WINDOWS_SYSTEM32 : "/",
+    env: windows
+      ? {
+          SystemDrive: "C:",
+          SystemRoot: WINDOWS_SYSTEM_ROOT,
+          ComSpec: `${WINDOWS_SYSTEM32}\\cmd.exe`,
+          PATH: WINDOWS_SYSTEM32,
+        }
+      : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  });
+}
+
 function hostId(): string {
   if (process.env.SWEEP_FAULT_INJECTION === "1" && process.env.SWEEP_APPLY_HOST_ID)
     return process.env.SWEEP_APPLY_HOST_ID;
@@ -90,20 +117,17 @@ function hostId(): string {
   }
   if (process.platform === "darwin") {
     try {
-      const out = execFileSync("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
-        encoding: "utf8",
-        timeout: 1000,
-      });
+      const out = execSystemFile("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], 1000);
       const match = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
       if (match?.[1]) return (detectedHostId = `machine:${match[1]}`);
     } catch {}
   }
   if (process.platform === "win32") {
     try {
-      const out = execFileSync(
-        "reg",
+      const out = execSystemFile(
+        `${WINDOWS_SYSTEM32}\\reg.exe`,
         ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
-        { encoding: "utf8", timeout: 1000 },
+        1000,
       );
       const match = out.match(/MachineGuid\s+REG_SZ\s+([^\s]+)/i);
       if (match?.[1]) return (detectedHostId = `machine:${match[1]}`);
@@ -128,24 +152,21 @@ function bootId(): string {
   } catch {}
   if (process.platform === "darwin") {
     try {
-      const value = execFileSync("sysctl", ["-n", "kern.boottime"], {
-        encoding: "utf8",
-        timeout: 1000,
-      }).trim();
+      const value = execSystemFile("/usr/sbin/sysctl", ["-n", "kern.boottime"], 1000).trim();
       if (value) return (detectedBootId = value);
     } catch {}
   }
   if (process.platform === "win32") {
     try {
-      const value = execFileSync(
-        "powershell.exe",
+      const value = execSystemFile(
+        WINDOWS_POWERSHELL,
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
           "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')",
         ],
-        { encoding: "utf8", timeout: 2000 },
+        2000,
       ).trim();
       if (value) return (detectedBootId = value);
     } catch {}
@@ -164,6 +185,119 @@ function processStartTicks(pid: number): number | undefined {
     // proc_pid_stat field 22 (starttime); after removing fields 1-2 it is index 19.
     const value = Number(afterComm[19]);
     return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type NativeFfi = {
+  dlopen(
+    path: string,
+    symbols: Record<string, { args: string[]; returns: string }>,
+  ): { symbols: Record<string, (...args: unknown[]) => unknown> };
+};
+
+const requireModule = createRequire(import.meta.url);
+let nativeFfi: NativeFfi | false | undefined;
+type DarwinProcSymbols = {
+  proc_pidinfo: (...args: unknown[]) => unknown;
+  proc_pidpath: (...args: unknown[]) => unknown;
+};
+type WindowsKernelSymbols = {
+  OpenProcess: (...args: unknown[]) => unknown;
+  GetProcessTimes: (...args: unknown[]) => unknown;
+  QueryFullProcessImageNameW: (...args: unknown[]) => unknown;
+  CloseHandle: (...args: unknown[]) => unknown;
+};
+let darwinProcSymbols: DarwinProcSymbols | undefined;
+let windowsKernelSymbols: WindowsKernelSymbols | undefined;
+
+/** Load bun:ffi lazily and only when process evidence is needed. The published
+ * CLI remains Node-compatible; Node cannot use FFI and falls back to hardened
+ * system executables below rather than resolving anything through PATH. */
+function loadNativeFfi(): NativeFfi | undefined {
+  if (nativeFfi !== undefined) return nativeFfi || undefined;
+  try {
+    nativeFfi = requireModule("bun:ffi") as NativeFfi;
+  } catch {
+    nativeFfi = false;
+  }
+  return nativeFfi || undefined;
+}
+
+function darwinProcessEvidenceFfi(pid: number): { start: string; image: string } | undefined {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    const ffi = loadNativeFfi();
+    if (!ffi) return undefined;
+    if (!darwinProcSymbols) {
+      // Use string ABI descriptors: Bun's numeric FFIType.buffer enum is not
+      // accepted by dlopen in current Bun releases, while "buffer" is.
+      darwinProcSymbols = ffi.dlopen("/usr/lib/libSystem.B.dylib", {
+        proc_pidinfo: { args: ["i32", "i32", "u64", "buffer", "i32"], returns: "i32" },
+        proc_pidpath: { args: ["i32", "buffer", "u32"], returns: "i32" },
+      }).symbols as unknown as DarwinProcSymbols;
+    }
+    const info = new Uint8Array(136);
+    const infoResult = darwinProcSymbols!.proc_pidinfo(pid, 3, 0, info, info.byteLength) as number;
+    if (infoResult !== info.byteLength) return undefined;
+    const pathBuffer = new Uint8Array(4096);
+    const pathLength = darwinProcSymbols!.proc_pidpath(
+      pid,
+      pathBuffer,
+      pathBuffer.byteLength,
+    ) as number;
+    if (!Number.isInteger(pathLength) || pathLength <= 0) return undefined;
+    const view = new DataView(info.buffer);
+    const seconds = view.getBigUint64(120, true);
+    const micros = view.getBigUint64(128, true);
+    const rawImage = Buffer.from(pathBuffer.buffer, 0, pathLength).toString("utf8");
+    const nul = rawImage.indexOf("\0");
+    const image = nul === -1 ? rawImage : rawImage.slice(0, nul);
+    if (!image) return undefined;
+    return { start: `${seconds}.${String(micros).padStart(6, "0")}`, image };
+  } catch {
+    return undefined;
+  }
+}
+
+function windowsProcessEvidenceFfi(pid: number): { start: string; image: string } | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const ffi = loadNativeFfi();
+    if (!ffi) return undefined;
+    if (!windowsKernelSymbols) {
+      windowsKernelSymbols = ffi.dlopen("kernel32.dll", {
+        OpenProcess: { args: ["u32", "i32", "u32"], returns: "u64" },
+        GetProcessTimes: { args: ["u64", "buffer", "buffer", "buffer", "buffer"], returns: "i32" },
+        QueryFullProcessImageNameW: { args: ["u64", "u32", "buffer", "buffer"], returns: "i32" },
+        CloseHandle: { args: ["u64"], returns: "i32" },
+      }).symbols as unknown as WindowsKernelSymbols;
+    }
+    const kernel = windowsKernelSymbols!;
+    let handle = kernel.OpenProcess(0x1000, 0, pid) as number;
+    if (!handle) handle = kernel.OpenProcess(0x0400, 0, pid) as number;
+    if (!handle) return undefined;
+    try {
+      const creation = new Uint8Array(8);
+      const exit = new Uint8Array(8);
+      const kernelTime = new Uint8Array(8);
+      const userTime = new Uint8Array(8);
+      if (!kernel.GetProcessTimes(handle, creation, exit, kernelTime, userTime)) return undefined;
+      const capacity = 32768;
+      const imageBuffer = new Uint8Array(capacity * 2);
+      const length = new Uint32Array([capacity]);
+      if (!kernel.QueryFullProcessImageNameW(handle, 0, imageBuffer, length)) return undefined;
+      const characters = length[0] ?? 0;
+      if (characters === 0 || characters > capacity) return undefined;
+      const image = Buffer.from(imageBuffer.buffer, 0, characters * 2).toString("utf16le");
+      const time = new DataView(creation.buffer);
+      const filetime = (BigInt(time.getUint32(4, true)) << 32n) | BigInt(time.getUint32(0, true));
+      if (!image || filetime === 0n) return undefined;
+      return { start: `filetime:${filetime}`, image };
+    } finally {
+      kernel.CloseHandle(handle);
+    }
   } catch {
     return undefined;
   }
@@ -245,27 +379,31 @@ let currentWindowsEvidence: { start: string; image: string } | undefined;
 function windowsProcessEvidence(pid: number): { start: string; image: string } | undefined {
   if (process.platform !== "win32") return undefined;
   if (pid === process.pid && currentWindowsEvidence) return currentWindowsEvidence;
-  const command = WINDOWS_PROCESS_EVIDENCE_SCRIPT.replace("__SWEEP_PID__", String(pid));
-  for (const shell of [
-    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    "powershell.exe",
-  ]) {
-    try {
-      const encoded = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", command], {
-        encoding: "utf8",
-        timeout: 5_000,
-      }).trim();
-      const [start64, image64] = encoded.split(":");
-      if (!start64 || !image64) continue;
-      const start = Buffer.from(start64, "base64").toString("utf16le");
-      const image = Buffer.from(image64, "base64").toString("utf16le");
-      if (!start || !image) continue;
-      const evidence = { start, image };
-      if (pid === process.pid) currentWindowsEvidence = evidence;
-      return evidence;
-    } catch {}
+  const native = windowsProcessEvidenceFfi(pid);
+  if (native) {
+    if (pid === process.pid) currentWindowsEvidence = native;
+    return native;
   }
-  return undefined;
+  // Node has no stable FFI. The compatibility fallback is only the fixed
+  // system PowerShell path with a clean system environment outside the target.
+  const command = WINDOWS_PROCESS_EVIDENCE_SCRIPT.replace("__SWEEP_PID__", String(pid));
+  try {
+    const encoded = execSystemFile(
+      WINDOWS_POWERSHELL,
+      ["-NoProfile", "-NonInteractive", "-Command", command],
+      5_000,
+    ).trim();
+    const [start64, image64] = encoded.split(":");
+    if (!start64 || !image64) return undefined;
+    const start = Buffer.from(start64, "base64").toString("utf16le");
+    const image = Buffer.from(image64, "base64").toString("utf16le");
+    if (!start || !image) return undefined;
+    const evidence = { start, image };
+    if (pid === process.pid) currentWindowsEvidence = evidence;
+    return evidence;
+  } catch {
+    return undefined;
+  }
 }
 
 function canonicalExecutable(path: string): string {
@@ -348,20 +486,24 @@ print(json.dumps({
 
 function darwinProcessEvidence(pid: number): { start?: string; image?: string } | undefined {
   if (process.platform !== "darwin") return undefined;
-  for (const python of ["/usr/bin/python3", "python3"]) {
-    try {
-      const out = execFileSync(python, ["-c", DARWIN_PROC_INFO_SCRIPT, String(pid)], {
-        encoding: "utf8",
-        timeout: 1500,
-      }).trim();
-      const parsed = JSON.parse(out) as { start?: unknown; image?: unknown };
-      return {
-        ...(typeof parsed.start === "string" ? { start: parsed.start } : {}),
-        ...(typeof parsed.image === "string" ? { image: parsed.image } : {}),
-      };
-    } catch {}
+  const native = darwinProcessEvidenceFfi(pid);
+  if (native) return native;
+  // Node has no stable FFI. Use only the fixed system Python path with a clean
+  // environment outside the target as a conservative compatibility fallback.
+  try {
+    const out = execSystemFile(
+      "/usr/bin/python3",
+      ["-c", DARWIN_PROC_INFO_SCRIPT, String(pid)],
+      1500,
+    ).trim();
+    const parsed = JSON.parse(out) as { start?: unknown; image?: unknown };
+    return {
+      ...(typeof parsed.start === "string" ? { start: parsed.start } : {}),
+      ...(typeof parsed.image === "string" ? { image: parsed.image } : {}),
+    };
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 const WINDOWS_PROFILE_SCRIPT = `
@@ -407,21 +549,17 @@ if ($null -ne $profile) {
 function accountHomeDir(): string {
   if (detectedAccountHome) return detectedAccountHome;
   if (process.platform === "win32") {
-    for (const shell of [
-      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-      "powershell.exe",
-    ]) {
-      try {
-        const encoded = execFileSync(
-          shell,
-          ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROFILE_SCRIPT],
-          { encoding: "utf8", timeout: 10_000 },
-        ).trim();
-        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) continue;
+    try {
+      const encoded = execSystemFile(
+        WINDOWS_POWERSHELL,
+        ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROFILE_SCRIPT],
+        10_000,
+      ).trim();
+      if (/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
         const value = Buffer.from(encoded, "base64").toString("utf16le");
         if (value && isAbsolute(value)) return (detectedAccountHome = value);
-      } catch {}
-    }
+      }
+    } catch {}
     throw new GuardrailError(
       "Could not resolve the Windows user profile from the account token; apply authority cannot be made private",
     );
@@ -432,10 +570,7 @@ function accountHomeDir(): string {
   if (process.platform === "linux") {
     for (const getent of ["/usr/bin/getent", "/bin/getent"]) {
       try {
-        const out = execFileSync(getent, ["passwd", String(uid)], {
-          encoding: "utf8",
-          timeout: 1000,
-        });
+        const out = execSystemFile(getent, ["passwd", String(uid)], 1000);
         const home = homeFromPasswdText(out, uid);
         if (home) return (detectedAccountHome = home);
       } catch {}
@@ -450,14 +585,11 @@ function accountHomeDir(): string {
   }
   if (process.platform === "darwin") {
     try {
-      const username = execFileSync("/usr/bin/id", ["-un"], {
-        encoding: "utf8",
-        timeout: 1000,
-      }).trim();
-      const out = execFileSync(
+      const username = execSystemFile("/usr/bin/id", ["-un"], 1000).trim();
+      const out = execSystemFile(
         "/usr/bin/dscl",
         [".", "-read", `/Users/${username}`, "NFSHomeDirectory"],
-        { encoding: "utf8", timeout: 1500 },
+        1500,
       );
       const match = out.match(/NFSHomeDirectory:\s*(.+)/);
       const home = match?.[1]?.trim();
@@ -474,24 +606,19 @@ function accountHomeDir(): string {
 
 function windowsAccountName(): string {
   if (detectedWindowsAccountName) return detectedWindowsAccountName;
-  for (const shell of [
-    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    "powershell.exe",
-  ]) {
-    try {
-      const value = execFileSync(
-        shell,
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
-        ],
-        { encoding: "utf8", timeout: 1500 },
-      ).trim();
-      if (value) return (detectedWindowsAccountName = value);
-    } catch {}
-  }
+  try {
+    const value = execSystemFile(
+      WINDOWS_POWERSHELL,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+      ],
+      1500,
+    ).trim();
+    if (value) return (detectedWindowsAccountName = value);
+  } catch {}
   throw new GuardrailError(
     "Could not resolve the Windows account name from the process token; apply authority cannot safely compare owners",
   );
