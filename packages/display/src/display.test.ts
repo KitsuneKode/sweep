@@ -275,7 +275,7 @@ describe("scan report", () => {
     const text = lines.join("\n");
     expect(text).toContain("4.0 KiB of that is in projects worked on today (app)");
     expect(text).toContain("2.0 KiB is in projects idle 30+ days");
-    expect(text).toContain("sweep --idle 30d");
+    expect(text).toContain("sweep --dry-run --idle 30d /work");
     expect(text).toContain("10.0 GiB free of 200.0 GiB");
     expect(text).toContain("idle 3mo");
     expect(text).toContain("idle 1h");
@@ -1004,7 +1004,43 @@ describe("B14-B16 CLI text polish regressions", () => {
       { columns: 100, disk: null, palette: createPalette({ depth: "none" }) },
     );
     const headline = lines.find((line) => line.includes("to reclaim"))!;
-    expect(headline).toContain("~10.0 MiB to reclaim");
-    expect(headline).toContain("+~2.0 MiB guarded");
+    expect(headline).toContain("10.0 MiB to reclaim");
+    expect(headline).toContain("+2.0 MiB guarded");
+  });
+
+  test("scan report uses a tilde only when a candidate size is incomplete", () => {
+    const partial = candidate({
+      id: "p1",
+      name: "node_modules",
+      kind: "node_modules",
+      path: "/work/app/node_modules",
+      estimatedBytes: 1024,
+      bytesKnown: false,
+    });
+    const lines = formatScanReport(
+      {
+        protocolVersion: "1",
+        createdAt: "2026-11-28T12:00:00.000Z",
+        targetDir: "/work",
+        selectionPolicy: { mode: "default", includeDangerous: false },
+        candidates: [partial],
+        selectedCandidateIds: ["p1"],
+        summary: {
+          candidateCount: 1,
+          selectedCount: 1,
+          estimatedTotalBytes: 1024,
+          scannedDirs: 1,
+          exact: true,
+          riskCounts: { safe: 1, caution: 0, dangerous: 0, blocked: 0 },
+        },
+      },
+      "/work",
+      {
+        columns: 100,
+        disk: null,
+        palette: createPalette({ depth: "none" }),
+      },
+    );
+    expect(lines.find((line) => line.includes("to reclaim"))).toContain("~1.0 KiB to reclaim");
   });
 });

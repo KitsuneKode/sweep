@@ -170,6 +170,10 @@ function rowOrder(selectedIds: Set<string>) {
   };
 }
 
+function shellQuote(path: string): string {
+  return /^[A-Za-z0-9_./~-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
+}
+
 export function formatScanReport(
   plan: ScanPlan,
   targetDir: string,
@@ -180,7 +184,9 @@ export function formatScanReport(
   const verbose = options.verbose ?? false;
   const rowsPerGroup = verbose ? Infinity : (options.rowsPerGroup ?? 6);
   const selectedIds = new Set(plan.selectedCandidateIds);
-  const approx = !plan.summary.exact;
+  // `summary.exact` describes the sizing mode, not whether this scan finished
+  // measuring every candidate. The tilde belongs only to incomplete row sizes.
+  const approx = plan.candidates.some((c) => c.bytesKnown === false);
   const now = options.now ?? Date.now();
   const idleDays = (c: ScanCandidate) =>
     c.projectActiveMs === undefined ? undefined : (now - c.projectActiveMs) / DAY;
@@ -298,9 +304,10 @@ export function formatScanReport(
     const idle = selected.filter((c) => (idleDays(c) ?? 0) >= SUGGESTED_IDLE_DAYS);
     const idleBytes = idle.reduce((sum, c) => sum + c.estimatedBytes, 0);
     if (idle.length > 0 && idleBytes < selectedBytes) {
+      const targetArg = targetDir === process.cwd() ? "" : ` ${shellQuote(targetDir)}`;
       advice.push(
-        `${palette.accent("→")} ${size(idleBytes, approx)} ${palette.dim(`is in projects idle ${SUGGESTED_IDLE_DAYS}+ days, safe to clear first:`)} ` +
-          palette.accent(`sweep --idle ${SUGGESTED_IDLE_DAYS}d`),
+        `${palette.accent("→")} ${size(idleBytes, approx)} ${palette.dim(`is in projects idle ${SUGGESTED_IDLE_DAYS}+ days, safe to preview first:`)} ` +
+          palette.accent(`sweep --dry-run --idle ${SUGGESTED_IDLE_DAYS}d${targetArg}`),
       );
     }
   }
@@ -333,17 +340,29 @@ export function formatScanReport(
       columns - 5 - sizeWidth - idleWidth - (noteWidth > 0 ? noteWidth + 2 : 0),
     ),
   );
-  const maxGroupBytes = groups[0]?.totalBytes ?? 0;
+  const queueableBytesFor = (entries: readonly ScanCandidate[]) =>
+    entries
+      .filter((entry) => entry.riskTier === "safe" || entry.riskTier === "caution")
+      .reduce((sum, entry) => sum + entry.estimatedBytes, 0);
+  const guardedBytesFor = (entries: readonly ScanCandidate[]) =>
+    entries
+      .filter((entry) => entry.riskTier === "dangerous" || entry.riskTier === "blocked")
+      .reduce((sum, entry) => sum + entry.estimatedBytes, 0);
+  const maxGroupBytes = Math.max(0, ...groups.map((group) => queueableBytesFor(group.entries)));
   const labelWidth = Math.min(18, Math.max(...groups.map((g) => g.label.length)) + 2);
 
   for (const [index, group] of groups.entries()) {
     const picked = group.entries.filter((c) => selectedIds.has(c.id)).length;
-    const groupApprox = approx || group.entries.some((c) => c.bytesKnown === false);
+    const reclaimableBytes = queueableBytesFor(group.entries);
+    const guardedGroupBytes = guardedBytesFor(group.entries);
+    const groupApprox = group.entries.some((c) => c.bytesKnown === false);
+    const guardedNote =
+      guardedGroupBytes > 0 ? `  ·  +${size(guardedGroupBytes, groupApprox)} guarded` : "";
     lines.push(
       ` ${costDot(group.kind, palette)} ${palette.bold(sanitizeTerminalText(group.label).padEnd(labelWidth))}` +
-        `${bar(group.totalBytes, maxGroupBytes, group.kind, palette)}  ` +
-        `${palette.bold(size(group.totalBytes, groupApprox).padStart(10))}` +
-        palette.dim(`   ${picked} of ${group.entries.length}`),
+        `${bar(reclaimableBytes, maxGroupBytes, group.kind, palette)}  ` +
+        `${palette.bold(size(reclaimableBytes, groupApprox).padStart(10))}` +
+        palette.dim(`   ${picked} of ${group.entries.length}${guardedNote}`),
     );
 
     const shown = shownRows[index] ?? [];
