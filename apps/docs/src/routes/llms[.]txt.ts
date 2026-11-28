@@ -33,6 +33,7 @@ Agent workflow:
 - [Automation](${doc("users/automation")}): plans, JSON output and agent use
 - [Terminal UI](${doc("users/terminal-ui")}): the interactive review
 - [Configuration](${doc("users/configuration")}): .sweeprc and patterns
+- [Compare cleanup tools](${doc("users/compare")}): Sweep beside npkill, kondo, and disk analyzers
 
 ## Optional
 

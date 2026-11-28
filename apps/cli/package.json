@@ -1,22 +1,31 @@
 {
   "name": "@kitsunekode/sweep",
   "version": "0.5.3",
-  "description": "Safe, fast artifact cleanup CLI for any project tree",
+  "description": "Clean node_modules, Rust target, .next, and build artifacts across projects with hard safety guardrails and a terminal UI",
   "keywords": [
     "artifacts",
     "build",
+    "cache",
     "cargo",
     "clean",
     "cleanup",
     "cli",
+    "delete-node-modules",
+    "developer-tools",
     "devtools",
+    "disk-cleanup",
     "disk-space",
+    "git-worktree",
+    "kondo",
     "monorepo",
+    "nextjs",
     "node-modules",
     "node_modules",
+    "npkill",
     "rust",
     "target",
-    "tui"
+    "tui",
+    "turborepo"
   ],
   "homepage": "https://sweep.kitsunekode.in",
   "bugs": {

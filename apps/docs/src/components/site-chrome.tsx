@@ -124,6 +124,7 @@ const footerColumns: { title: string; links: [string, string][] }[] = [
       ["Terminal UI", "users/terminal-ui"],
       ["Safety and trash", "users/safety"],
       ["Automation", "users/automation"],
+      ["Compare tools", "users/compare"],
     ],
   },
   {
