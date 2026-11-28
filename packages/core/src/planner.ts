@@ -46,6 +46,8 @@ import {
 
 export interface PlanInsightsOptions {
   signal?: AbortSignal;
+  /** Override home directory boundary in tests (defaults to `os.homedir()`). */
+  homeDir?: string;
 }
 
 export async function buildPlan(
@@ -94,6 +96,7 @@ export async function applyPlanInsights(
   const candidates = await withProjectActivity(
     normalizeSelectionDefaults(blockGitTracked(enrichCandidates(plan.candidates))),
     options?.signal,
+    options?.homeDir,
   );
   const selectedCandidateIds = compileSelectedCandidateIds(candidates, plan.selectionPolicy);
   const riskCounts = countRiskTiers(candidates);
@@ -119,11 +122,18 @@ export async function applyPlanInsights(
 async function withProjectActivity(
   candidates: ScanCandidate[],
   signal?: AbortSignal,
+  homeDir?: string,
 ): Promise<ScanCandidate[]> {
-  const index = new ProjectActivityIndex(new Set(candidates.map((candidate) => candidate.path)));
+  const index = new ProjectActivityIndex(
+    new Set(candidates.map((candidate) => candidate.path)),
+    undefined,
+    homeDir ? { homeDir } : undefined,
+  );
   const worktrees = new WorktreeIndex(undefined, signal ? { signal } : {});
   const activity = candidates.map((candidate) => index.forArtifact(candidate.path));
-  const uniqueRoots = [...new Set(activity.map((entry) => entry.root))];
+  const uniqueRoots = [
+    ...new Set(activity.flatMap((entry) => (entry.root === undefined ? [] : [entry.root]))),
+  ];
   const worktreeByRoot = new Map<string, WorktreeInfo | undefined>();
   await mapPool(
     uniqueRoots,
@@ -147,10 +157,10 @@ async function withProjectActivity(
       worktreeState: _staleState,
       ...rest
     } = candidate;
-    const worktree = worktreeByRoot.get(root);
+    const worktree = root === undefined ? undefined : worktreeByRoot.get(root);
     return {
       ...rest,
-      projectRoot: root,
+      ...(root === undefined ? {} : { projectRoot: root }),
       ...(activeMs === undefined ? {} : { projectActiveMs: Math.floor(activeMs) }),
       ...(worktree ? { worktreeOf: worktree.of } : {}),
       ...(worktree?.state ? { worktreeState: worktree.state } : {}),

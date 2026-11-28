@@ -4,6 +4,7 @@ import {
   lutimesSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -12,8 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatIdle, parseIdleDuration, ProjectActivityIndex } from "./project-activity.js";
-import { restrictSelectionToIdle } from "./planner.js";
-import type { ScanPlan } from "@kitsunekode/sweep-protocol";
+import { applyPlanInsights, restrictSelectionToIdle } from "./planner.js";
+import { summarizeStatus } from "./status.js";
+import {
+  DEFAULT_SELECTION_POLICY,
+  PROTOCOL_VERSION,
+  type ScanPlan,
+} from "@kitsunekode/sweep-protocol";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-10-26T12:00:00Z");
@@ -327,6 +333,167 @@ describe("project activity", () => {
     expect(formatIdle(NOW - 5 * 3_600_000, NOW)).toBe("5h");
     expect(formatIdle(NOW - 12 * DAY, NOW)).toBe("12d");
     expect(formatIdle(NOW - 95 * DAY, NOW)).toBe("3mo");
+  });
+
+  test("loose artifacts directly under $HOME have no projectRoot and never adopt $HOME", async () => {
+    const fakeHome = join(root, "fake-home");
+    const homeArtifact = join(fakeHome, "node_modules");
+    mkdirSync(join(fakeHome, ".git"), { recursive: true });
+    mkdirSync(homeArtifact, { recursive: true });
+    writeFileSync(join(fakeHome, "package.json"), "{}");
+    writeFileSync(join(fakeHome, "notes.txt"), "home edit");
+    at(join(fakeHome, "package.json"), 60);
+    at(join(fakeHome, "notes.txt"), 60);
+
+    const activity = new ProjectActivityIndex(new Set([homeArtifact]), NOW, { homeDir: fakeHome });
+    expect(activity.forArtifact(homeArtifact)).toEqual({
+      root: undefined,
+      activeMs: undefined,
+      confidence: "unknown",
+    });
+
+    // Drop the uninitialized .git dir so blockGitTracked leaves ~/node_modules in the safe tier
+    // (fakeHome/package.json still exists, proving home manifests are not adopted by applyPlanInsights).
+    rmSync(join(fakeHome, ".git"), { recursive: true, force: true });
+
+    const plan = await applyPlanInsights(
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        targetDir: fakeHome,
+        selectionPolicy: DEFAULT_SELECTION_POLICY,
+        candidates: [
+          {
+            id: "home-nm",
+            path: homeArtifact,
+            name: "node_modules",
+            kind: "node_modules",
+            estimatedBytes: 4096,
+            isSymlink: false,
+            entryType: "directory",
+            riskTier: "safe",
+            reasons: ["default-pattern"],
+            selectedByDefault: true,
+          },
+        ],
+        summary: {
+          candidateCount: 1,
+          estimatedTotalBytes: 4096,
+          scannedDirs: 1,
+          exact: false,
+          selectedCount: 1,
+          riskCounts: { safe: 1, caution: 0, dangerous: 0, blocked: 0 },
+        },
+        selectedCandidateIds: ["home-nm"],
+        createdAt: "2026-10-26T12:00:00.000Z",
+      },
+      { homeDir: fakeHome },
+    );
+    expect(plan.candidates[0]?.projectRoot).toBeUndefined();
+    expect(plan.candidates[0]?.projectActiveMs).toBeUndefined();
+
+    const status = summarizeStatus(plan, NOW);
+    expect(status.reclaimableBytes).toBe(4096);
+    expect(status.projects).toEqual([]);
+    expect(status.idle.projects).toBe(0);
+  });
+
+  test("D4: resolved .git gitdir targets must exist and be a directory", () => {
+    const missingTargetProj = join(root, "missing-gitdir-proj");
+    mkdirSync(join(missingTargetProj, "node_modules"), { recursive: true });
+    writeFileSync(join(missingTargetProj, "package.json"), "{}");
+    writeFileSync(join(missingTargetProj, ".git"), "gitdir: ./does-not-exist\n");
+    at(join(missingTargetProj, "package.json"), 90);
+    at(join(missingTargetProj, ".git"), 90);
+
+    const missingArtifact = join(missingTargetProj, "node_modules");
+    expect(
+      new ProjectActivityIndex(new Set([missingArtifact]), NOW).forArtifact(missingArtifact),
+    ).toEqual({
+      root: missingTargetProj,
+      activeMs: undefined,
+      confidence: "unknown",
+    });
+
+    const fileTargetProj = join(root, "file-gitdir-proj");
+    mkdirSync(join(fileTargetProj, "node_modules"), { recursive: true });
+    writeFileSync(join(fileTargetProj, "package.json"), "{}");
+    writeFileSync(join(fileTargetProj, "not-a-dir"), "x");
+    writeFileSync(join(fileTargetProj, ".git"), "gitdir: ./not-a-dir\n");
+    at(join(fileTargetProj, "package.json"), 90);
+    at(join(fileTargetProj, "not-a-dir"), 90);
+    at(join(fileTargetProj, ".git"), 90);
+
+    const fileArtifact = join(fileTargetProj, "node_modules");
+    expect(
+      new ProjectActivityIndex(new Set([fileArtifact]), NOW).forArtifact(fileArtifact),
+    ).toEqual({
+      root: fileTargetProj,
+      activeMs: undefined,
+      confidence: "unknown",
+    });
+  });
+
+  test("D4: queued subdirectories swapped before opendir fail revalidation (symlink or dev/ino change)", () => {
+    const setupSwapProject = (name: string) => {
+      const project = join(root, name);
+      const sub = join(project, "src");
+      mkdirSync(sub, { recursive: true });
+      mkdirSync(join(project, "node_modules"), { recursive: true });
+      writeFileSync(join(project, "package.json"), "{}");
+      writeFileSync(join(sub, "old.ts"), "export {};");
+      at(join(sub, "old.ts"), 90);
+      at(sub, 90);
+      at(join(project, "package.json"), 90);
+      return { project, sub, artifact: join(project, "node_modules") };
+    };
+
+    if (canSymlink) {
+      const { project, sub, artifact } = setupSwapProject("swap-symlink");
+      const backup = join(root, "swap-symlink-old-src");
+      const external = join(root, "external-active");
+      mkdirSync(external, { recursive: true });
+      writeFileSync(join(external, "hot.ts"), "export const x = 1;");
+      at(join(external, "hot.ts"), 1);
+
+      let clockCalls = 0;
+      const activity = new ProjectActivityIndex(new Set([artifact]), NOW, {
+        clock: () => {
+          clockCalls += 1;
+          // At root depth: call 1 = deadline init; calls 2-4 = before reading the 3 entries
+          // (package.json, node_modules, src); call 5 = all root entries read/queued, before `src` opens.
+          if (clockCalls === 5) {
+            renameSync(sub, backup);
+            symlinkSync(external, sub);
+          }
+          return 0;
+        },
+      });
+      expect(activity.forArtifact(artifact)).toEqual({
+        root: project,
+        activeMs: undefined,
+        confidence: "unknown",
+      });
+    }
+
+    const { project: inoProj, sub: inoSub, artifact: inoArtifact } = setupSwapProject("swap-ino");
+    const inoBackup = join(root, "swap-ino-old-src");
+    let inoClockCalls = 0;
+    const inoActivity = new ProjectActivityIndex(new Set([inoArtifact]), NOW, {
+      clock: () => {
+        inoClockCalls += 1;
+        if (inoClockCalls === 5) {
+          renameSync(inoSub, inoBackup);
+          mkdirSync(inoSub, { recursive: true });
+          at(inoSub, 90);
+        }
+        return 0;
+      },
+    });
+    expect(inoActivity.forArtifact(inoArtifact)).toEqual({
+      root: inoProj,
+      activeMs: undefined,
+      confidence: "unknown",
+    });
   });
 });
 

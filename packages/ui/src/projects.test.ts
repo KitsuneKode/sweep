@@ -223,4 +223,41 @@ describe("unknown project activity (D4)", () => {
     const older = compileFilter("older:30d");
     expect(older?.(unprovable, { selectedIds: new Set(), now: NOW })).toBe(false);
   });
+
+  test("loose artifacts directly under $HOME never turn the home folder into a project row", () => {
+    const fakeHome = "/home/alice";
+    const looseHome = {
+      id: "loose-home",
+      path: `${fakeHome}/node_modules`,
+      name: "node_modules",
+      estimatedBytes: 2048,
+      riskTier: "safe",
+    } as ScanCandidate;
+    const realProject = {
+      id: "real-app",
+      path: `${fakeHome}/Projects/app/node_modules`,
+      name: "node_modules",
+      estimatedBytes: 4096,
+      riskTier: "safe",
+      projectRoot: `${fakeHome}/Projects/app`,
+      projectActiveMs: NOW - 40 * DAY,
+    } as ScanCandidate;
+    const legacyElsewhere = {
+      id: "legacy",
+      path: "/work/legacy/node_modules",
+      name: "node_modules",
+      estimatedBytes: 1024,
+      riskTier: "safe",
+    } as ScanCandidate;
+
+    const projects = buildProjects(
+      [looseHome, realProject, legacyElsewhere],
+      new Set(),
+      fakeHome,
+      NOW,
+      fakeHome,
+    );
+    expect(projects.map((p) => p.key)).toEqual([`${fakeHome}/Projects/app`, "/work/legacy"]);
+    expect(projects.some((p) => p.key === fakeHome)).toBe(false);
+  });
 });

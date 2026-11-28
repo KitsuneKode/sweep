@@ -1,4 +1,5 @@
-import { basename, dirname } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import {
   IDLE_WINDOW_DAYS,
   IDLE_WINDOW_MS,
@@ -116,6 +117,14 @@ function relativeParent(key: string, targetDir: string): string {
   return parent;
 }
 
+function sameFolder(a: string, b: string): boolean {
+  const ra = resolve(a);
+  const rb = resolve(b);
+  return process.platform === "darwin" || process.platform === "win32"
+    ? ra.toLowerCase() === rb.toLowerCase()
+    : ra === rb;
+}
+
 /** Before the plan carries a project root (while streaming), the parent folder stands in. */
 export function projectKey(candidate: ScanCandidate): string {
   return candidate.projectRoot ?? dirname(candidate.path);
@@ -126,9 +135,20 @@ export function buildProjects(
   selectedIds: ReadonlySet<string>,
   targetDir = "",
   now = Date.now(),
+  homeDir = homedir(),
 ): Project[] {
+  const resolvedHome = homeDir ? resolve(homeDir) : undefined;
   const byKey = new Map<string, ScanCandidate[]>();
   for (const candidate of candidates) {
+    if (
+      candidate.projectRoot === undefined &&
+      resolvedHome !== undefined &&
+      sameFolder(dirname(candidate.path), resolvedHome)
+    ) {
+      // Loose artifacts directly under $HOME with no project marker stay out of
+      // project grouping so $HOME itself never appears as a project row.
+      continue;
+    }
     const key = projectKey(candidate);
     const list = byKey.get(key);
     if (list) list.push(candidate);
