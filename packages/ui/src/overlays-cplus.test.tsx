@@ -150,7 +150,7 @@ describe("Direction C+ overlays", () => {
       expect(frame).toContain("Artifact details");
       expect(frame).toContain("rebuilds via");
       expect(frame).toContain("node_modules");
-      expect(frame).toContain("remove");
+      expect(frame).toContain("review removal");
       expect(frame).toContain("esc");
       expect(frame).not.toContain("Review removal");
       expect(frame).not.toContain("Esc Close");
@@ -245,7 +245,7 @@ describe("Direction C+ overlays", () => {
       expectFits(frame, 100, 32);
       expect(frame).toContain("Artifact details");
       expect(frame).toContain("rebuilds via");
-      expect(frame).toContain("remove now");
+      expect(frame).toContain("review removal");
       await act(async () => setup.renderer.destroy());
       teardown = null;
     } finally {

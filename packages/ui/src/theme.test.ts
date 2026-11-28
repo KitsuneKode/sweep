@@ -15,7 +15,7 @@ import {
   ROW_BAR_STRONG,
   type ThemeTokens,
 } from "./theme.js";
-import { ansi16ToRgb, rgbToAnsi16 } from "./ansi-color-depth.js";
+import { rgbToAnsi16 } from "./ansi-color-depth.js";
 
 describe("resolveTheme", () => {
   const original = process.env.COLORFGBG;
@@ -185,10 +185,6 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
 }
 
-function rgbToHex([r, g, b]: [number, number, number]): string {
-  return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
-}
-
 const CONTRAST_SUITES: [string, ThemeTokens][] = [
   ["dark (C+)", darkTheme],
   ["light (C+)", lightTheme],
@@ -297,12 +293,19 @@ describe("light ANSI-16 terminal fallback", () => {
     }
   });
 
-  test("caution and build fall back to readable default black instead of ANSI yellow", () => {
+  test("caution and build use readable dark yellow in light ANSI-16", () => {
     for (const color of [lightAnsi16Theme.warning, lightAnsi16Theme.costBuild]) {
       const index = rgbToAnsi16(...hexToRgb(color));
-      expect(index).toBe(0);
-      const quantized = rgbToHex(ansi16ToRgb(index));
-      expect(contrastRatio(quantized, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+      expect(index).toBe(3);
+      expect(contrastRatio(color, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("install and custom cost colors quantize to distinct ANSI-16 slots", () => {
+    for (const theme of [lightAnsi16Theme, darkAnsi16Theme]) {
+      expect(rgbToAnsi16(...hexToRgb(theme.costInstall))).not.toBe(
+        rgbToAnsi16(...hexToRgb(theme.costCustom)),
+      );
     }
   });
 });

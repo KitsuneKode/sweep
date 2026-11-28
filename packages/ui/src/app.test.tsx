@@ -448,7 +448,7 @@ describe("sweep TUI render", () => {
       await setup.flush();
     });
     await paint();
-    expect(setup.captureCharFrame()).toContain("remove now");
+    expect(setup.captureCharFrame()).toContain("review removal");
     expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
     const click = async (label: string) => {
       const lines = setup.captureCharFrame().split("\n");

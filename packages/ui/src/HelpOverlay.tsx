@@ -9,9 +9,9 @@ type HelpRow = readonly [keys: string | null, description: string];
 const HELP_MOVE: ReadonlyArray<HelpRow> = [
   [null, "move"],
   ["↑↓ / j k", "cursor · wheel scrolls"],
-  ["g / G", "first / last row"],
-  ["ctrl-u/d", "page up · down"],
-  ["h · l", "fold · open a group or project"],
+  ["Home/End · g/G", "first / last row"],
+  ["PgUp/PgDn · ctrl-u/d", "page up · down"],
+  ["←/→ · h/l", "fold · open a group or project"],
   ["w · e", "collapse all · expand all"],
 ];
 
@@ -21,8 +21,8 @@ const HELP_QUEUE: ReadonlyArray<HelpRow> = [
   ["v", "visual range - space queues"],
   ["a · s", "queue all removable · safe only"],
   ["u / U", "clear entire queue / visible only"],
-  ["x · d", "remove this item or project (confirms)"],
-  ["c · ctrl+enter", "review the queue (confirms)"],
+  ["x · d", "review removal of item or project"],
+  ["c · ctrl+enter", "review queue (confirms)"],
   ["y · t · esc", "in a review: remove · trash · cancel"],
 ];
 
@@ -52,8 +52,8 @@ const HELP_PROJECTS: ReadonlyArray<HelpRow> = [
   ["a", "queue all removable"],
   ["i", "queue safe items in projects idle 30+ days"],
   ["u", "clear the queue"],
-  ["x · d", "remove this project or item (confirms)"],
-  ["c", "review the queue (confirms)"],
+  ["x · d", "review removal of project or item"],
+  ["c", "review queue (confirms)"],
   ["y · t · esc", "in a review: remove · trash · cancel"],
   ["/", "search projects"],
   ["b", "full view: folders, ranges, patterns, copy"],

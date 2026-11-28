@@ -186,9 +186,9 @@ function fitActionLabel(label: string, width: number): string {
 }
 
 function actionKeycap(shortcut: string, active: boolean, tokens: ThemeTokens) {
-  const label = shortcut.length > 0 ? shortcut : "·";
+  if (shortcut.length === 0) return fg(tokens.textDim)("   ");
   return bg(active ? tokens.selectionSoftBg : tokens.controlBg)(
-    fg(active ? tokens.text : tokens.textSecondary)(` ${label} `),
+    fg(active ? tokens.text : tokens.textSecondary)(` ${shortcut} `),
   );
 }
 
@@ -312,7 +312,7 @@ export function ActionMenuModal({
             }
             const { command, index } = row;
             const active = cursor === index;
-            const cap = command.shortcut || "·";
+            const cap = command.shortcut;
             const capWidth = cellWidth(cap) + 2;
             const prefixWidth = 2;
             const labelWidth = Math.max(4, inner - capWidth - prefixWidth - 2);

@@ -153,7 +153,6 @@ function costLegend(
     const glyph = categoryGlyph(share.cost, iconMode, isNoColor);
     const text = `${label} ${sizeStr}`;
     const cost = (used > 0 ? 3 : 0) + cellWidth(glyph) + 1 + cellWidth(text);
-    if (used + cost > width) break;
     out = concatStyled(
       out,
       t`${used > 0 ? "   " : ""}${fg(color[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(tokens.textSecondary)(sizeStr)}`,
@@ -411,6 +410,7 @@ export function ProjectsView(props: ProjectsViewProps) {
     props.uniqueReclaimableBytes !== undefined &&
     props.uniqueReclaimableBytes < props.reclaimableBytes;
   const partialQualifier = uniquePartial ? " (shared hardlinks not fully counted)" : "";
+  const visibleProjectCount = rows.filter((row) => row.kind === "project").length;
   const answer =
     props.selectedCount > 0
       ? selectedHasShared
@@ -433,7 +433,7 @@ export function ProjectsView(props: ProjectsViewProps) {
               tokens.textSecondary,
             )(
               scanning ? " so far" : " you can reclaim",
-            )}${fg(tokens.textMuted)(`${partialQualifier}  ·  ${plural(props.projectCount, "project")}`)}`
+            )}${fg(tokens.textMuted)(`${partialQualifier}  ·  ${plural(props.projectCount, "project")}${filter && visibleProjectCount !== props.projectCount ? `  ·  ${plural(visibleProjectCount, "matching project")}` : ""}`)}`
         : t`${fg(tokens.textMuted)("Looking for build output…")}`;
 
   const reviewActionChip =
@@ -553,7 +553,7 @@ export function ProjectsView(props: ProjectsViewProps) {
       const recent =
         !unknownIdle && p.activeMs !== undefined && now - p.activeMs < RECENT_WINDOW_MS;
       const idleColor = unknownIdle ? tokens.textDim : recent ? tokens.info : tokens.textMuted;
-      const risk = riskLabel(p, listInner < 84);
+      const risk = riskLabel(p, detailW < 40);
       // Risk is row-local metadata, not a global column: one dangerous project
       // must not shrink every quiet project's where/kind text to a fragment.
       const riskW = risk ? cellWidth(risk) + 2 : 0;
@@ -720,7 +720,8 @@ export function ProjectsView(props: ProjectsViewProps) {
         {showLegend ? (
           <text
             content={costLegend(byCost, costColor, tokens, cardInner, iconMode, isNoColor)}
-            wrapMode="none"
+            width={cardInner}
+            wrapMode="word"
           />
         ) : null}
         {showInsightRow ? <text content={insightLine} wrapMode="none" /> : null}
@@ -824,7 +825,7 @@ export function ProjectsView(props: ProjectsViewProps) {
           </>
         ) : null}
       </box>
-      <text content={props.notice ?? ""} wrapMode="none" />
+      <text content={props.notice ?? ""} width={usable} wrapMode="word" />
       <box height={1} flexShrink={0} flexDirection="row">
         {footer}
       </box>

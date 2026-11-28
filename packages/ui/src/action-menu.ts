@@ -109,8 +109,8 @@ export function buildActionMenuCommands({
       // The recommendation: what nobody is using, across the whole target.
       label:
         idleSafeCount > 0
-          ? `Queue safe items in projects idle ${IDLE_WINDOW_DAYS}+ days (${idleSafeCount.toLocaleString()} · ${formatBytes(idleSafeBytes)})`
-          : `Queue safe items in projects idle ${IDLE_WINDOW_DAYS}+ days`,
+          ? `Queue idle ${IDLE_WINDOW_DAYS}+d safe items (${idleSafeCount.toLocaleString()} · ${formatBytes(idleSafeBytes)})`
+          : `Queue idle ${IDLE_WINDOW_DAYS}+d safe items`,
       shortcut: "",
       run: () => {
         mutate(selectIdleSafe);

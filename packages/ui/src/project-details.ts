@@ -154,23 +154,30 @@ export interface KindGroup {
   count: number;
   queued: number;
   rebuild: Rebuild;
+  /** Dangerous/blocked rows are reported separately and never join reclaimable totals. */
+  guarded: boolean;
+  riskTier: ScanCandidate["riskTier"];
 }
 
 /** Artifacts folded by name, biggest first: what the project holds, and what each costs. */
 export function kindGroups(project: Project, selectedIds: ReadonlySet<string>): KindGroup[] {
   const groups = new Map<string, KindGroup>();
   for (const candidate of project.artifacts) {
-    const group = groups.get(candidate.name) ?? {
+    const guarded = candidate.riskTier === "dangerous" || candidate.riskTier === "blocked";
+    const key = `${candidate.name}\0${guarded ? candidate.riskTier : "reclaimable"}`;
+    const group = groups.get(key) ?? {
       name: candidate.name,
       bytes: 0,
       count: 0,
       queued: 0,
       rebuild: rebuildFor(candidate.kind, project.key, candidate.name),
+      guarded,
+      riskTier: candidate.riskTier,
     };
     group.bytes += candidate.estimatedBytes;
     group.count += 1;
     if (selectedIds.has(candidate.id)) group.queued += 1;
-    groups.set(candidate.name, group);
+    groups.set(key, group);
   }
   return [...groups.values()].sort((a, b) => b.bytes - a.bytes);
 }

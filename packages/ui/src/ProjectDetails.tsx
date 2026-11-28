@@ -55,6 +55,8 @@ export function ProjectDetails({
     );
   }
   const facts = projectFacts(project, selectedIds);
+  const queueableGroups = facts.groups.filter((group) => !group.guarded);
+  const guardedGroups = facts.groups.filter((group) => group.guarded);
   const home = process.env.HOME;
   const parent = dirname(project.key);
   const where = home && parent.startsWith(`${home}/`) ? `~${parent.slice(home.length)}` : parent;
@@ -83,24 +85,40 @@ export function ProjectDetails({
   const worktreeNote =
     project.worktreeState !== undefined ? WORKTREE_STATE_DETAIL[project.worktreeState] : undefined;
 
+  const guardedSummary =
+    project.guardedBytes > 0
+      ? `+${project.guardedPartial ? "~" : ""}${formatBytes(project.guardedBytes)} guarded (excluded)`
+      : "";
+  const wrapLines = (text: string) => Math.max(1, Math.ceil(cellWidth(text) / Math.max(1, inner)));
+  const guardedPreview = guardedGroups.slice(0, 3);
+  const hiddenGuarded = guardedGroups.length - guardedPreview.length;
+
   // Boxed inner list needs 2 frame lines + 2 lines per kind (+1 divider between kinds).
-  const fixed = 12 + (worktreeRepo ? 1 : 0) + (worktreeNote ? 1 : 0) + (risk ? 2 : 0);
+  // Safety copy is reserved by its wrapped height: it is never sacrificed to the list.
+  const fixed =
+    12 +
+    (worktreeRepo ? 1 : 0) +
+    (worktreeNote ? 1 : 0) +
+    (guardedSummary ? wrapLines(guardedSummary) : 0) +
+    (risk ? wrapLines(risk) : 0) +
+    guardedPreview.length +
+    (hiddenGuarded > 0 ? 1 : 0);
   const fit = Math.max(1, Math.floor((height - fixed) / 3));
-  const groups = facts.groups.slice(0, fit);
+  const groups = queueableGroups.slice(0, fit);
 
   const costOrder: RebuildCost[] = ["cache", "install", "build", "unknown"];
   const byCost = costOrder
     .map((cost) => ({
       cost,
-      bytes: facts.groups
+      bytes: queueableGroups
         .filter((group) => group.rebuild.cost === cost)
         .reduce((sum, group) => sum + group.bytes, 0),
     }))
     .filter((entry) => entry.bytes > 0);
-  const hidden = facts.groups.length - groups.length;
+  const hidden = queueableGroups.length - groups.length;
 
   // Rest on a kind and its share of the bar stays lit while others recede.
-  const focusCost = facts.groups.find((group) => group.name === focusName)?.rebuild.cost;
+  const focusCost = queueableGroups.find((group) => group.name === focusName)?.rebuild.cost;
   const focused =
     focusCost === undefined ? -1 : byCost.findIndex((entry) => entry.cost === focusCost);
 
@@ -121,7 +139,7 @@ export function ProjectDetails({
         const part = `${label} ${bytesText}`;
         const gap = used > 0 ? 2 : 0;
         const step = gap + cellWidth(glyph) + 1 + cellWidth(part);
-        if (used + step > inner && used > 0) return;
+
         const isLit = index === focused;
         out = concatStyled(
           out,
@@ -198,7 +216,7 @@ export function ProjectDetails({
         isNoColor={isNoColor}
         variant="dots"
       />
-      <text content={renderDetailsLegend()} wrapMode="none" />
+      <text content={renderDetailsLegend()} width={inner} wrapMode="word" />
       <text content="" />
       {/* Boxed inner artifact list (Direction C+ concentric card style) */}
       <text
@@ -209,9 +227,9 @@ export function ProjectDetails({
         const lifted = group.name === focusName;
         const sizeStr = formatBytes(group.bytes);
         const glyph = categoryGlyph(group.rebuild.cost, iconMode, isNoColor);
-        const nameBudget = Math.max(4, boxInner - cellWidth(sizeStr) - 3);
+        const nameBudget = Math.max(4, boxInner - cellWidth(sizeStr) - 4);
         const name = clipCells(sanitizeTerminalText(group.name), nameBudget, true);
-        const nameGap = Math.max(1, boxInner - 2 - cellWidth(name) - cellWidth(sizeStr));
+        const nameGap = Math.max(1, boxInner - 3 - cellWidth(name) - cellWidth(sizeStr));
         const costLabel = group.rebuild.cost === "unknown" ? "custom" : group.rebuild.cost;
         const howRaw = `${group.count > 1 ? `${group.count}× · ` : ""}${group.rebuild.how}`;
         const howBudget = Math.max(0, boxInner - 2 - cellWidth(costLabel) - 2);
@@ -227,7 +245,7 @@ export function ProjectDetails({
               />
             ) : null}
             <text
-              content={t`${fg(tokens.border)("│ ")}${fg(group.queued > 0 ? tokens.accent : costColor[group.rebuild.cost])(group.queued > 0 ? "●" : glyph)} ${lifted ? bold(fg(tokens.text)(name)) : fg(tokens.text)(name)}${" ".repeat(nameGap)}${fg(group.queued > 0 ? tokens.accent : tokens.textSecondary)(sizeStr)}${fg(tokens.border)(" │")}`}
+              content={t`${fg(tokens.border)("│ ")}${fg(costColor[group.rebuild.cost])(glyph)}${group.queued > 0 ? fg(tokens.accent)("●") : " "} ${lifted ? bold(fg(tokens.text)(name)) : fg(tokens.text)(name)}${" ".repeat(nameGap)}${fg(group.queued > 0 ? tokens.accent : tokens.textSecondary)(sizeStr)}${fg(tokens.border)(" │")}`}
               wrapMode="none"
             />
             <text
@@ -244,22 +262,32 @@ export function ProjectDetails({
       {hidden > 0 ? (
         <text content={t`${fg(tokens.textDim)(`+ ${hidden} more kinds`)}`} wrapMode="none" />
       ) : null}
-      {project.guardedBytes > 0 ? (
+      {guardedPreview.map((group) => {
+        const badge = group.riskTier === "blocked" ? "⊘" : "✗";
+        const label = `${badge} ${clipCells(sanitizeTerminalText(group.name), Math.max(6, inner - cellWidth(formatBytes(group.bytes)) - 4), true)} ${formatBytes(group.bytes)}`;
+        return (
+          <text
+            key={`guarded-${group.name}-${group.riskTier}`}
+            content={t`${fg(group.riskTier === "blocked" ? tokens.blocked : tokens.danger)(label)}`}
+            width={inner}
+            wrapMode="word"
+          />
+        );
+      })}
+      {hiddenGuarded > 0 ? (
         <text
-          content={t`${fg(tokens.warning)(
-            clipCells(
-              `+${project.guardedPartial ? "~" : ""}${formatBytes(project.guardedBytes)} guarded (excluded)`,
-              inner,
-              true,
-            ),
-          )}`}
+          content={t`${fg(tokens.textDim)(`+ ${hiddenGuarded} more guarded kind${hiddenGuarded === 1 ? "" : "s"}`)}`}
           wrapMode="none"
         />
       ) : null}
+      {guardedSummary ? (
+        <text content={t`${fg(tokens.warning)(guardedSummary)}`} width={inner} wrapMode="word" />
+      ) : null}
       {risk ? (
         <text
-          content={t`${fg(project.dangerous > 0 ? tokens.danger : tokens.warning)(clipCells(risk, inner, true))}`}
-          wrapMode="none"
+          content={t`${fg(project.dangerous > 0 ? tokens.danger : tokens.warning)(risk)}`}
+          width={inner}
+          wrapMode="word"
         />
       ) : null}
     </Margin>

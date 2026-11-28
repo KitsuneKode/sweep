@@ -242,6 +242,78 @@ describe("ProjectDetails terminal sanitization", () => {
     }
   });
 
+  for (const width of [60, 80, 100, 120, 200]) {
+    test(`safety text wraps in full and guarded artifacts stay outside reclaimable at ${width} cols`, async () => {
+      const now = Date.now();
+      const projectRoot = join(root, "legacy-billing-engine");
+      mkdirSync(projectRoot, { recursive: true });
+      const candidates = [
+        {
+          id: "safe",
+          path: join(projectRoot, "node_modules"),
+          name: "node_modules",
+          kind: "node_modules",
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 1024,
+          bytesKnown: true,
+          riskTier: "safe",
+          reasons: ["default-pattern"],
+          selectedByDefault: true,
+          projectRoot,
+          projectActiveMs: now,
+        } as ScanCandidate,
+        {
+          id: "danger",
+          path: join(projectRoot, "custom_out"),
+          name: "custom_out",
+          kind: "custom",
+          entryType: "directory",
+          isSymlink: false,
+          estimatedBytes: 2048,
+          bytesKnown: true,
+          riskTier: "dangerous",
+          reasons: ["custom-pattern"],
+          selectedByDefault: false,
+          projectRoot,
+          projectActiveMs: now,
+        } as ScanCandidate,
+      ];
+      const [project] = buildProjects(candidates, new Set(), root, now);
+      expect(project!.queueableBytes).toBe(1024);
+      expect(project!.guardedBytes).toBe(2048);
+
+      let setup!: Awaited<ReturnType<typeof testRender>>;
+      await act(async () => {
+        setup = await testRender(
+          <ProjectDetails
+            project={project!}
+            selectedIds={new Set()}
+            tokens={darkTheme}
+            width={width}
+            height={34}
+            now={now}
+          />,
+          { width, height: 34 },
+        );
+      });
+      try {
+        await setup.renderOnce();
+        const frame = setup.captureCharFrame();
+        const normalized = frame.replace(/[\t ]+/g, " ").replace(/\n+/g, " ");
+        expect(normalized).toContain("✗ 1 dangerous, never queued by a project");
+        expect(normalized).toContain("+2.0 KiB guarded (excluded)");
+        expect(normalized).toContain("✗ custom_out 2.0 KiB");
+        expect(frame).toContain("1.0 KiB reclaimable");
+        expect(frame).not.toContain("2.0 KiB reclaimable");
+      } finally {
+        await act(async () => {
+          setup.renderer.destroy();
+        });
+      }
+    });
+  }
+
   test("zero queued projects read as none of their kinds", async () => {
     const now = Date.parse("2026-11-27T12:00:00Z");
     const projectRoot = join(root, "web-app");
