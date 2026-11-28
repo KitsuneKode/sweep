@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kitsunekode.dev/sweep/schemas/config.schema.json",
+  "title": "SweepConfig",
+  "description": "sweep project config (.sweeprc) and global config (config.json). Unknown keys are rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "JSON Schema reference for editor validation and completion. Ignored by sweep.",
+      "type": "string"
+    },
+    "patterns": {
+      "description": "Extra artifact names or globs to scan for, added to the built-in defaults. Opt-in catalog names (dist, build, ...) land in the dangerous tier.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 512
+    },
+    "disabledPatterns": {
+      "description": "Default or merged patterns to turn off for this project.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 512
+    },
+    "ignore": {
+      "description": "Matches to skip, by artifact name, glob (*.cache), or path prefix relative to the scan root (packages/vendor).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 512
+    },
+    "maxSizeGB": {
+      "description": "Deletion ceiling in GiB. null means no byte cap; 0 is a zero cap. A project null disables a global cap (sweep warns).",
+      "type": ["number", "null"],
+      "minimum": 0
+    },
+    "depth": {
+      "description": "Maximum scan depth. -1 means unlimited.",
+      "type": "integer",
+      "minimum": -1
+    }
+  }
+}

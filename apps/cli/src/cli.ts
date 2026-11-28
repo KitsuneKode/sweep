@@ -6,6 +6,7 @@ import {
   SCAN_EVENT_SCHEMA,
   APPLY_REPORT_SCHEMA,
   PROTOCOL_SHARED_SCHEMA,
+  CONFIG_SCHEMA,
   sanitizeTerminalText,
 } from "@kitsunekode/sweep-protocol";
 import { writeJson, drainStdout } from "./handlers/shared.js";
@@ -285,7 +286,7 @@ export function makeProgram(): Command {
 
   program
     .command("schema")
-    .description("Export versioned plan, event and report JSON Schemas without scanning")
+    .description("Export versioned plan, event, report and config JSON Schemas without scanning")
     .action(async () => {
       try {
         writeJson({
@@ -295,6 +296,7 @@ export function makeProgram(): Command {
             scanEvent: SCAN_EVENT_SCHEMA,
             applyReport: APPLY_REPORT_SCHEMA,
             shared: PROTOCOL_SHARED_SCHEMA,
+            config: CONFIG_SCHEMA,
           },
         });
         await drainStdout();
