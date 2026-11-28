@@ -409,16 +409,42 @@ further scheduling without killing the outcome/history path.
 
 ## Durable apply journals
 
-CLI apply writes a schema-versioned durable intent before mutation. Schema 2
-binds records to the session ID, writes exactly one physical outcome
-(`removed`, `failed`, `unattempted` or `trash`) for every admitted candidate,
-fsyncs those outcomes, then writes and fsyncs exactly one terminal receipt.
-The receipt records whether the session stopped early. Unknown is recovery
-state when no valid terminal receipt exists; it is never written as success.
-Legacy schema-1 journals remain readable. Unknown schemas or records, records
-after a receipt and torn trailing JSON fail closed as unsupported, invalid or
-torn. `recover` is read-only and `doctor` only inventories journal health.
-Bounded retention may prune only healthy, complete, unreferenced journals;
-incomplete, unknown, damaged, unreadable, unsupported or lock-referenced
-evidence is never removed automatically. If protected forensic state fills the
-inventory, apply refuses before mutation.
+CLI apply writes a schema-versioned durable intent before mutation. The order
+is: take the apply lock (owner record synced), prune and admit under that lock,
+create the journal, write intent, candidates and `armed`, fsync the journal and
+its directory, then let the engine mutate. Afterwards the session writes one
+outcome per admitted candidate, fsyncs, writes exactly one terminal receipt,
+fsyncs, writes a `commit` record naming that receipt, fsyncs, and only then
+releases the lock. A receipt without its commit record is provisional, and a
+journal the lock still references is never complete: a crash or I/O error
+anywhere in that sequence recovers as unknown. If the commit fails the apply
+reports `apply_outcome_unknown` (exit 4) and keeps the lock.
+
+Schema-2 outcomes are `removed`, `trash`, `covered` (with `coveredBy`),
+`failed` (with `coveredBy` when the selection sat inside a failed recursive
+removal) and `unattempted`. Physical removal is certified only for the exact
+candidate the engine removed; a covered selection may have moved out of its
+parent first. Receipts are rejected unless coverage points at a real completed
+(or failed) operation and every `trash` outcome matches exactly one move
+record. Every field is type-checked exactly. A journal or journal directory
+that another user, group or everyone can write is invalid evidence.
+Unknown is recovery state when no committed receipt exists; it is never
+written as success. Legacy schema-1 journals remain readable. Unknown schemas
+or records, records after a commit and torn trailing JSON fail closed as
+unsupported, invalid or torn. `recover` is read-only and `doctor` only
+inventories journal health.
+
+Both engines sync the parent directory of every removed or moved entry before
+reporting it, so a reported removal cannot roll back behind a durable receipt.
+Residuals: Windows cannot sync directories through these APIs and relies on
+NTFS metadata journaling (file data still reaches FlushFileBuffers); on macOS
+the Rust engine's directory syncs use F_FULLFSYNC, but Bun's fsync for the JS
+engine and the journal is a plain fsync, so a drive write cache can still lose
+acknowledged journal or JS-engine writes on power loss.
+
+Bounded retention runs only while holding the apply lock and may prune only
+healthy, committed, trusted, unreferenced journals; incomplete, unknown,
+damaged, untrusted, unreadable, unsupported, uninspected or lock-referenced
+evidence is never removed automatically, and an unreadable lock owner pauses
+retention. Admission reserves the new journal's full worst-case size; if
+protected forensic state leaves no room, apply refuses before mutation.

@@ -249,7 +249,7 @@ impl RemovalRoot {
         if !directory {
             rfs::unlinkat(&parent, name, AtFlags::empty())?;
             record_removed()?;
-            return Ok(());
+            return sync_parent(&parent);
         }
         let mut retained_bytes = frame_bytes(name);
         let mut frames = vec![Frame {
@@ -349,8 +349,20 @@ impl RemovalRoot {
                 }
             }
         }
-        Ok(())
+        sync_parent(&parent)
     }
+}
+
+/// A removal is reported only once its parent directory entry is durable.
+/// Without this a power loss can roll back the unlink while the apply
+/// journal's receipt (fsynced later) survives and claims the removal.
+fn sync_parent(parent: &OwnedFd) -> io::Result<()> {
+    rfs::fsync(parent).map_err(|err| {
+        io::Error::new(
+            io::Error::from(err).kind(),
+            format!("removed, but the parent directory could not be synced ({err}); the removal may not survive a power loss"),
+        )
+    })
 }
 
 #[cfg(test)]

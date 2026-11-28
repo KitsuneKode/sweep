@@ -205,8 +205,12 @@ removed or moved bytes, not a measured before/after free-space guarantee.
 CLI apply records a schema-versioned durable intent in the private config
 directory before removal starts, then writes one exact physical outcome —
 `removed`, `failed`, `unattempted` or `trash` — for every admitted candidate.
-Outcomes are fsynced before exactly one terminal receipt is written and fsynced.
-The receipt records whether the session stopped early. Inspect a journal with
+Outcomes are fsynced before exactly one terminal receipt is written and fsynced,
+and a commit record follows only after that sync succeeds. A receipt without its
+commit, or a journal the apply lock still references, never reads as complete.
+The receipt records whether the session stopped early. A selection inside a
+failed recursive removal is `failed`, never `unattempted`, and a selection
+covered by its parent's removal stays `covered` rather than certified removed. Inspect a journal with
 `sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`). The
 command reads receipts; it never restores, unlocks or retries deletion. An
 incomplete armed journal reports unknown outcomes. Unknown is a recovery state
@@ -214,8 +218,9 @@ when no valid terminal receipt exists, never a success outcome. Unknown schemas,
 unknown records, torn JSON and records after a receipt fail closed. Unresolved
 locks and protected incomplete evidence are never removed automatically.
 
-Journal retention is bounded. Sweep may prune only healthy, complete,
-unreferenced journals by count, age and aggregate size; `sweep doctor` reports
+Journal retention is bounded and runs only while holding the apply lock. Sweep
+may prune only healthy, committed, unreferenced journals that only you can write,
+by count, age and aggregate size; `sweep doctor` reports
 incomplete, torn, invalid, unsupported, unreadable and stale journal states
 without mutating them. An unresolved apply lock blocks another CLI apply using
 that config directory, because a detached engine may still be active. This

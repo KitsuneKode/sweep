@@ -153,11 +153,17 @@ on constrained machines. See the dated rendered benchmark evidence and
 
 CLI apply journals are private, individually capped at 64 MiB, and preserve
 unknown intents after interruption. Their aggregate inventory is bounded to 64
-entries and 32 MiB. Retention may prune only healthy, complete, unreferenced
-journals (keeping at most 16 complete journals and discarding complete journals
-older than 30 days); incomplete, unknown, torn, invalid, unsupported,
-unreadable and lock-referenced journals are never removed automatically. If
-protected forensic state fills the inventory, apply refuses before mutation.
+entries and 64 MiB, and admission reserves the new session's full worst-case
+journal size (intent, every outcome, every trash move, receipt and commit)
+before mutation; one session's reservation is itself bounded by 64 MiB. An
+inventory reads at most 256 directory entries and parses at most 64 MiB of
+journal content, smallest first; anything beyond those bounds is protected and
+blocks admission. Retention runs under the apply lock and may prune only
+healthy, committed, trusted, unreferenced journals (keeping at most 16 complete
+journals and discarding complete journals older than 30 days); incomplete,
+unknown, torn, invalid, untrusted, unsupported, unreadable, uninspected and
+lock-referenced journals are never removed automatically. If protected forensic
+state leaves no room for the reservation, apply refuses before mutation.
 Do not infer that a stale host PID means a native child has stopped.
 `sweep recover --journal PATH` is read-only; stale-lock release and automatic
 restoration remain separate qualification work.
