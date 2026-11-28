@@ -23,7 +23,8 @@
     "./discovery-index": "./src/discovery-index.ts",
     "./apply-session": "./src/apply-session.ts",
     "./history": "./src/history.ts",
-    "./native-platforms": "./src/native-platforms.ts"
+    "./native-platforms": "./src/native-platforms.ts",
+    "./space": "./src/space.ts"
   },
   "scripts": {
     "transit": "exit 0",

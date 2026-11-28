@@ -2138,3 +2138,6 @@ export function SweepApp({
     </MotionContext.Provider>
   );
 }
+
+export { runSweepSpaceUi, SpaceApp } from "./space-runtime.js";
+export type { SpaceScanner, SweepSpaceUiOptions } from "./space-runtime.js";

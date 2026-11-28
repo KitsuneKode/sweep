@@ -1,6 +1,14 @@
 # Release & Distribution
 
 Two shipping paths share an immutable source version. npm publication dispatches
+
+## 0.6.0 feature scope note
+
+Space support in 0.6.0 is read-only. Destructive Space phases 4a/5a/6a —
+`space_handoff` deletion authority, cache deletion, Trash purge, and every
+Space deletion handoff — are outside 0.6.0 and must not be presented as
+shipped release features.
+
 the standalone workflow using a matching `vVERSION` alias; the alias decision is
 recorded in [decision log](decision-log.md). Local edits are not a hosted release.
 
