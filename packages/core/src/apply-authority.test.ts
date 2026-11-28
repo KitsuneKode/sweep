@@ -5,6 +5,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
+  rmdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -142,25 +144,66 @@ function spawnHolder(
   };
 }
 
+function probeUserNamespaceMounts(): boolean {
+  if (process.platform !== "linux") return false;
+  const probe = mkdtempSync(join(tmpdir(), "sweep-userns-probe-"));
+  try {
+    const data = join(probe, "data");
+    const alias = join(probe, "alias");
+    mkdirSync(data);
+    mkdirSync(alias);
+    const script = `const { execFileSync } = require("node:child_process");
+const { mkdirSync } = require("node:fs");
+const data = ${JSON.stringify(data)};
+const alias = ${JSON.stringify(alias)};
+execFileSync("mount", ["-t", "tmpfs", "none", data]);
+mkdirSync(data + "/work/project", { recursive: true });
+execFileSync("mount", ["--bind", data + "/work/project", alias]);
+execFileSync("umount", [alias]);
+execFileSync("umount", [data]);
+`;
+    const result = spawnSync("unshare", ["-Urm", process.execPath, "-e", script], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    return result.status === 0;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+// GitHub-hosted Linux sometimes disables unprivileged user namespaces. Probe
+// the actual tmpfs+bind capability once so these tests skip instead of
+// reporting a product failure on kernels that cannot perform the required
+// isolated mount operations.
+const userNamespaceMountsAvailable = probeUserNamespaceMounts();
+
 test("the default authority namespace does not depend on HOME or XDG shell overrides", () => {
   const saved = {
     override: process.env.SWEEP_APPLY_AUTHORITY_DIR,
     runtime: process.env.XDG_RUNTIME_DIR,
     cache: process.env.XDG_CACHE_HOME,
     home: process.env.HOME,
+    userProfile: process.env.USERPROFILE,
   };
   try {
     delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
     process.env.XDG_RUNTIME_DIR = join(tmpdir(), "runtime-one");
     process.env.XDG_CACHE_HOME = join(tmpdir(), "cache-one");
     process.env.HOME = join(tmpdir(), "home-one");
+    process.env.USERPROFILE = join(tmpdir(), "profile-one");
     const first = applyAuthorityDir();
     process.env.XDG_RUNTIME_DIR = join(tmpdir(), "runtime-two");
     process.env.XDG_CACHE_HOME = join(tmpdir(), "cache-two");
     process.env.HOME = join(tmpdir(), "home-two");
+    process.env.USERPROFILE = join(tmpdir(), "profile-two");
     expect(applyAuthorityDir()).toBe(first);
     expect(first).not.toContain("home-one");
     expect(first).not.toContain("home-two");
+    expect(first).not.toContain("profile-one");
+    expect(first).not.toContain("profile-two");
     if (process.platform === "linux") {
       let passwd = "";
       try {
@@ -194,12 +237,45 @@ test("the default authority namespace does not depend on HOME or XDG shell overr
       ["XDG_RUNTIME_DIR", saved.runtime],
       ["XDG_CACHE_HOME", saved.cache],
       ["HOME", saved.home],
+      ["USERPROFILE", saved.userProfile],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   }
 });
+
+test.skipIf(process.platform !== "win32")(
+  "Windows authority namespace ignores USERPROFILE in separate shells",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "sweep-windows-authority-"));
+    roots.push(root);
+    const helper = join(root, "authority-path.ts");
+    writeFileSync(
+      helper,
+      `import { applyAuthorityDir } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+console.log(applyAuthorityDir());
+`,
+    );
+    const readWithProfile = (profile: string) => {
+      const result = spawnSync(process.execPath, [helper], {
+        encoding: "utf8",
+        env: { ...process.env, USERPROFILE: profile },
+        timeout: 15_000,
+      });
+      if (result.status !== 0)
+        throw new Error(`authority resolver failed: ${result.stderr || result.stdout}`);
+      return result.stdout.trim();
+    };
+    const first = readWithProfile(join(root, "profile-one"));
+    const second = readWithProfile(join(root, "profile-two"));
+    expect(second).toBe(first);
+    expect(first).not.toContain("profile-one");
+    expect(first).not.toContain("profile-two");
+    expect(first.replaceAll("\\", "/").toLowerCase().endsWith("sweep/apply-authority")).toBe(true);
+  },
+  30_000,
+);
 
 test("the authority path override is refused without the explicit fault-injection gate", () => {
   const root = mkdtempSync(join(tmpdir(), "sweep-authority-override-"));
@@ -341,6 +417,28 @@ test("a known reboot boundary permits guided takeover but a different host does 
   expect(result.kept[0]?.path).toBe(lock.path);
 }, 10_000);
 
+test("a changed boot never unlocks weak-host or different-user ownership", async () => {
+  for (const scenario of ["weak-host", "different-user"] as const) {
+    const root = fixture();
+    const target = join(root, "project");
+    await planFor(target);
+    const holder = spawnHolder(root, target);
+    await holder.acquired();
+    holder.kill("SIGKILL");
+    await holder.exit();
+    const lock = onlyOwner(root);
+    lock.owner.bootId = randomUUID();
+    if (scenario === "weak-host") lock.owner.hostId = "hostname:shared-filesystem";
+    else lock.owner.uid = "different-user";
+    writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+
+    const result = removeProvenStaleApplyLocks();
+    expect(result.removed).toHaveLength(0);
+    expect(result.kept[0]?.path).toBe(lock.path);
+    expect(result.kept[0]?.reason).toContain("uncertain");
+  }
+}, 10_000);
+
 test.skipIf(process.platform === "win32")(
   "a suspended owner is still live and is never taken over",
   async () => {
@@ -446,6 +544,88 @@ test("changed uid and malformed owner records remain conservative", async () => 
   expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
 }, 10_000);
 
+test("a claimed registry tombstone is invisible to a concurrent cleanup", () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const registryLock = join(authority, "registry.lock");
+  mkdirSync(registryLock, { recursive: true });
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(registryLock, oldTime, oldTime);
+
+  // Deterministically model cleanup A after its atomic compare-and-delete
+  // claim but before removal finishes. Cleanup B must not remove a marker or
+  // directory separately, nor leave an ownerless registry lock behind.
+  const tombstone = `${registryLock}.tombstone-test-cleanup-a`;
+  renameSync(registryLock, tombstone);
+  const concurrent = removeProvenStaleApplyLocks();
+  expect(concurrent.removed).toHaveLength(0);
+  expect(concurrent.kept).toHaveLength(0);
+  expect(existsSync(registryLock)).toBe(false);
+  expect(existsSync(tombstone)).toBe(true);
+
+  // Cleanup A owns the renamed inode privately and can finish without any
+  // visible intermediate registry.lock path for cleanup B to race.
+  rmdirSync(tombstone);
+  expect(existsSync(registryLock)).toBe(false);
+  expect(existsSync(tombstone)).toBe(false);
+});
+
+test("two concurrent cleanups cannot expose or delete the same lock separately", async () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const sessions = join(authority, "sessions");
+  const sessionLock = join(sessions, "many-entries.lock");
+  mkdirSync(sessionLock, { recursive: true });
+  // Enough zero-length entries make cleanup A's post-claim deletion window
+  // observable without meaningfully consuming disk. Cleanup B is synchronized
+  // to the tombstone state rather than to a timing guess.
+  for (let index = 0; index < 2_000; index++)
+    writeFileSync(join(sessionLock, `entry-${index}`), "");
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(sessionLock, oldTime, oldTime);
+  const helper = join(root, "cleanup-race-helper.ts");
+  writeFileSync(
+    helper,
+    `import { removeProvenStaleApplyLocks } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [authority] = process.argv.slice(2);
+process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+console.log(JSON.stringify(removeProvenStaleApplyLocks()));
+`,
+  );
+  const child = spawn(process.execPath, [helper, authority], {
+    env: { ...process.env, SWEEP_FAULT_INJECTION: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+
+  let concurrent: ReturnType<typeof removeProvenStaleApplyLocks> | undefined;
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const names = existsSync(sessions) ? readdirSync(sessions) : [];
+    if (names.some((name) => name.startsWith("many-entries.lock.tombstone-"))) {
+      concurrent = removeProvenStaleApplyLocks();
+      break;
+    }
+    if (child.exitCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(concurrent, `cleanup tombstone was not observed; stderr=${stderr}`).toBeDefined();
+  expect(await exited).toBe(0);
+  expect(stderr).toBe("");
+  const first = JSON.parse(stdout) as ReturnType<typeof removeProvenStaleApplyLocks>;
+  expect(first.removed).toEqual([sessionLock]);
+  expect(concurrent!.removed).toHaveLength(0);
+  expect(existsSync(sessionLock)).toBe(false);
+  expect(readdirSync(sessions).filter((name) => name.startsWith("many-entries.lock"))).toEqual([]);
+}, 10_000);
+
 test("session ids cannot escape the sessions directory as path segments", async () => {
   const root = fixture();
   const target = join(root, "project");
@@ -475,7 +655,7 @@ test("apply-unlock tombstones stale incomplete session and registry locks after 
   expect(existsSync(registryLock)).toBe(false);
 });
 
-test.skipIf(process.platform !== "linux")(
+test.skipIf(!userNamespaceMountsAvailable)(
   "a bind-mounted descendant conflicts across disjoint canonical paths in a user namespace",
   () => {
     const root = fixture();
@@ -512,10 +692,68 @@ try {
       ["-Urm", process.execPath, helper, join(root, "authority"), target, alias],
       { encoding: "utf8", timeout: 10_000 },
     );
-    if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT")
-      test.skip("unshare is unavailable");
-    expect(result.status).toBe(0);
+    if (result.status !== 0)
+      throw new Error(`user-namespace helper failed: ${result.stderr || result.stdout}`);
     expect(result.stdout.trim()).toBe("conflict");
+  },
+  10_000,
+);
+
+test.skipIf(!userNamespaceMountsAvailable)(
+  "a nested filesystem bind mount resolves its source in both acquisition orders",
+  () => {
+    const root = fixture();
+    const data = join(root, "data");
+    const dataWork = join(data, "work");
+    const alias = join(root, "alias");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(alias);
+    const helper = join(root, "nested-bind-overlap-helper.ts");
+    writeFileSync(
+      helper,
+      `import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { acquireApplyAuthority } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [authority, data, dataWork, alias] = process.argv.slice(2);
+process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+function conflicts(firstTarget, secondTarget, tag) {
+  const first = acquireApplyAuthority(firstTarget, tag + "-first", authority + "/" + tag + "-first.jsonl", "js");
+  try {
+    try {
+      const second = acquireApplyAuthority(secondTarget, tag + "-second", authority + "/" + tag + "-second.jsonl", "js");
+      second.release();
+      return false;
+    } catch {
+      return true;
+    }
+  } finally {
+    first.release();
+  }
+}
+execFileSync("mount", ["-t", "tmpfs", "none", data]);
+let aliasMounted = false;
+try {
+  mkdirSync(join(dataWork, "project"), { recursive: true });
+  execFileSync("mount", ["--bind", join(dataWork, "project"), alias]);
+  aliasMounted = true;
+  const forward = conflicts(dataWork, alias, "forward");
+  const reverse = conflicts(alias, dataWork, "reverse");
+  console.log(JSON.stringify({ forward, reverse }));
+} finally {
+  if (aliasMounted) execFileSync("umount", [alias]);
+  execFileSync("umount", [data]);
+}
+`,
+    );
+    const result = spawnSync(
+      "unshare",
+      ["-Urm", process.execPath, helper, join(root, "authority"), data, dataWork, alias],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    if (result.status !== 0)
+      throw new Error(`user-namespace helper failed: ${result.stderr || result.stdout}`);
+    expect(JSON.parse(result.stdout.trim())).toEqual({ forward: true, reverse: true });
   },
   10_000,
 );

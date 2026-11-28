@@ -293,6 +293,42 @@ function darwinProcessEvidence(pid: number): { start?: string; image?: string } 
   return undefined;
 }
 
+const WINDOWS_PROFILE_SCRIPT = `
+$type = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SweepUserProfile {
+  [DllImport("advapi32.dll", SetLastError=true)]
+  private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+  [DllImport("userenv.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern bool GetUserProfileDirectoryW(IntPtr hToken, StringBuilder pszProfileDir, ref int lpcchSize);
+  [DllImport("kernel32.dll")]
+  private static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr hObject);
+  public static string Current() {
+    IntPtr token;
+    if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out token)) return null;
+    try {
+      int capacity = 32768;
+      StringBuilder builder = new StringBuilder(capacity);
+      int size = capacity;
+      if (!GetUserProfileDirectoryW(token, builder, ref size)) return null;
+      return builder.ToString();
+    } finally {
+      CloseHandle(token);
+    }
+  }
+}
+'@
+Add-Type -TypeDefinition $type -ErrorAction Stop
+$profile = [SweepUserProfile]::Current()
+if ($null -ne $profile) {
+  [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($profile))
+}
+`;
+
 /** Home directory from the operating-system account database, never HOME.
  * Bun's os.userInfo() currently follows HOME/USER for compatibility, so it is
  * not acceptable authority evidence when the invoking shell environment is
@@ -300,17 +336,18 @@ function darwinProcessEvidence(pid: number): { start?: string; image?: string } 
 function accountHomeDir(): string {
   if (detectedAccountHome) return detectedAccountHome;
   if (process.platform === "win32") {
-    const commands = [`[Environment]::GetFolderPath('UserProfile')`];
     for (const shell of [
       "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "powershell.exe",
     ]) {
       try {
-        const value = execFileSync(
+        const encoded = execFileSync(
           shell,
-          ["-NoProfile", "-NonInteractive", "-Command", commands[0]!],
-          { encoding: "utf8", timeout: 1500 },
+          ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROFILE_SCRIPT],
+          { encoding: "utf8", timeout: 10_000 },
         ).trim();
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) continue;
+        const value = Buffer.from(encoded, "base64").toString("utf16le");
         if (value && isAbsolute(value)) return (detectedAccountHome = value);
       } catch {}
     }
@@ -635,11 +672,60 @@ function decodeMountInfoPath(value: string): string {
     .replace(/\\134/g, "\\");
 }
 
+interface MountInfoEntry {
+  id: string;
+  device: string;
+  root: string;
+  mountPoint: string;
+}
+
+function parseMountInfo(table: string): MountInfoEntry[] {
+  const entries: MountInfoEntry[] = [];
+  for (const line of table.split("\n")) {
+    const fields = line.split(" ");
+    if (fields.length < 5) continue;
+    const mountPoint = decodeMountInfoPath(fields[4]!);
+    if (!mountPoint.startsWith("/")) continue;
+    entries.push({
+      id: fields[0]!,
+      device: fields[2]!,
+      root: decodeMountInfoPath(fields[3]!),
+      mountPoint,
+    });
+  }
+  return entries;
+}
+
+function filesystemPath(root: string, suffix: string): string {
+  return suffix ? join(root, suffix) : root;
+}
+
+/** Map a filesystem-relative mountinfo root back to visible pathnames. The
+ * root field is relative to its filesystem, not to `/`: for a filesystem at
+ * /data, root /work/project means /data/work/project. A bind mount has a
+ * different mount ID from the original filesystem mount, so use every other
+ * same-device mount whose root contains the requested filesystem path. All
+ * candidates are retained because parallel bind views can be ambiguous. */
+function visibleMountPaths(
+  entries: MountInfoEntry[],
+  entry: MountInfoEntry,
+  fsPath: string,
+): string[] {
+  const visible = new Set<string>();
+  for (const base of entries) {
+    if (base.id === entry.id || base.device !== entry.device) continue;
+    if (fsPath !== base.root && !pathInside(fsPath, base.root)) continue;
+    const suffix = relative(base.root, fsPath);
+    visible.add(suffix ? join(base.mountPoint, suffix) : base.mountPoint);
+  }
+  return [...visible];
+}
+
 /** Best-effort Linux bind-mount source paths visible at canonical. Mountinfo
- * roots are filesystem-relative; on complex nested filesystems they can be
- * incomplete. Such evidence is conservative: overlap fails closed, while absence
- * is never the only protection because path ancestry and device/inode lineage
- * still apply. */
+ * roots are filesystem-relative and are resolved through same-device mount
+ * points before comparison. Such evidence is conservative: overlap fails
+ * closed, while absence is never the only protection because path ancestry
+ * and device/inode lineage still apply. */
 function mountSourcesFor(canonical: string): string[] {
   if (process.platform !== "linux") return [];
   let table: string;
@@ -648,23 +734,21 @@ function mountSourcesFor(canonical: string): string[] {
   } catch {
     return [];
   }
+  const entries = parseMountInfo(table);
   const sources = new Set<string>();
-  for (const line of table.split("\n")) {
-    const fields = line.split(" ");
-    if (fields.length < 5) continue;
-    const root = decodeMountInfoPath(fields[3]!);
-    const mountPoint = decodeMountInfoPath(fields[4]!);
-    if (!mountPoint.startsWith("/")) continue;
-    // If the target is inside this mount, map it back into the mount source.
-    // If this mount is inside the target, the deletion will traverse the
-    // mount, so retain the source root conservatively as overlap evidence.
-    if (canonical === mountPoint || pathInside(canonical, mountPoint)) {
-      const suffix = relative(mountPoint, canonical);
-      const source = join("/", root, suffix);
-      if (source !== canonical) sources.add(source);
-    } else if (pathInside(mountPoint, canonical)) {
-      const source = join("/", root);
-      if (source !== canonical) sources.add(source);
+  for (const entry of entries) {
+    // If the target is inside this mount, map the same filesystem-relative
+    // subtree back to every visible source pathname. If this mount is inside
+    // the target, deletion traverses the mounted root, so retain its source.
+    if (canonical === entry.mountPoint || pathInside(canonical, entry.mountPoint)) {
+      const suffix = relative(entry.mountPoint, canonical);
+      for (const source of visibleMountPaths(entries, entry, filesystemPath(entry.root, suffix))) {
+        if (source !== canonical) sources.add(source);
+      }
+    } else if (pathInside(entry.mountPoint, canonical)) {
+      for (const source of visibleMountPaths(entries, entry, entry.root)) {
+        if (source !== canonical) sources.add(source);
+      }
     }
   }
   return [...sources].slice(0, 64);

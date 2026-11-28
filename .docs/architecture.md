@@ -348,7 +348,8 @@ exclusion does not. `beginApplySession` registers every armed apply in one
 stable per-user authority namespace independent of `SWEEP_CONFIG_DIR` and of
 shell-specific HOME/XDG overrides. The account home comes from the
 operating-system account database rather than `$HOME` (the user profile comes
-from the Windows process token rather than `%USERPROFILE%`): Linux uses
+from `GetUserProfileDirectoryW` for the Windows process token rather than
+`%USERPROFILE%`): Linux uses
 `<account-home>/.local/state/sweep/apply-authority`, macOS uses
 `<account-home>/Library/Application Support/sweep/apply-authority`, and
 Windows uses `<token-profile>/AppData/Local/sweep/apply-authority`. These are
@@ -369,10 +370,13 @@ the session directory is created, the empty directory is removed. The registry
 mutex is held only for the small overlap scan and insertion critical section.
 Device/inode lineage excludes zero placeholders. On Linux, mount-table source
 paths cover both a target inside a bind mount and bind mounts inside the
-target tree; a user-namespace regression proves the disjoint-path descendant
-case. This remains best-effort evidence for local mounts: network filesystems
-with weak `mkdir`/rename semantics or incomplete mount identity are outside
-the guarantee even though owner records still fail closed.
+target tree. Filesystem-relative mountinfo roots are resolved through
+same-device visible mount points rather than treated as host-root-relative
+paths; user-namespace regressions prove a nested-filesystem bind mount in
+both acquisition orders. This remains best-effort evidence for local mounts:
+network filesystems with weak `mkdir`/rename semantics or incomplete mount
+identity are outside the guarantee even though owner records still fail
+closed.
 
 Overlap is evaluated against canonical targets, not path spelling. Exact,
 ancestor, and descendant canonical paths conflict across different config
