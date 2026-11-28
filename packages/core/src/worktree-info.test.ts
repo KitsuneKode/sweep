@@ -734,7 +734,8 @@ describe.skipIf(!hasGit)("worktree info", () => {
       git(repo, "merge", "-q", "--ff-only", "wt-slow");
 
       const fakeGit = join(root, "slow-git.sh");
-      writeFileSync(fakeGit, "#!/bin/sh\nsleep 10\nexit 0\n");
+      // exec: the runner's kill must hit the sleeping process, not only its shell.
+      writeFileSync(fakeGit, "#!/bin/sh\nexec sleep 10\n");
       chmodSync(fakeGit, 0o755);
 
       // 1. Deadline expiry kills the slow subprocess within bounded time.

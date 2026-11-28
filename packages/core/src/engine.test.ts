@@ -26,6 +26,12 @@ import { DEFAULT_CONFIG } from "./config.js";
 import { loadPlan } from "./plan.js";
 import { readFilesystemIdentity } from "./filesystem-identity.js";
 import { cleanupSeededFixtures, seedScenario } from "@kitsunekode/sweep-test-fixtures";
+import {
+  assertNoLeakedFixtures,
+  fixtureLifeline,
+  killAndReap,
+  reapFixtureProcesses,
+} from "@kitsunekode/sweep-test-fixtures/processes";
 
 // Fake engines in this file are `#!` scripts, which need the development opt-in.
 const previousScriptEngineOptIn = process.env.SWEEP_ALLOW_SCRIPT_ENGINE;
@@ -48,12 +54,19 @@ beforeEach(() => {
   tmpDir = mkdtempSync(join(tmpdir(), "sweep-engine-test-"));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Runs even when the test's assertions failed. Reap before removing the
+  // directory the fixtures live in, then fail on any fixture that was still
+  // running - the cleanup above has already killed it.
+  const leaked = await reapFixtureProcesses(fixtureRegistry());
   rmSync(tmpDir, { recursive: true, force: true });
   cleanupSeededFixtures();
+  assertNoLeakedFixtures(leaked);
 });
 
 const dir = (...parts: string[]) => join(tmpDir, ...parts);
+/** Every `#!` fake engine below records its pid here; see `fixtureLifeline`. */
+const fixtureRegistry = () => dir(".fixture-pids");
 
 for (const backend of ["js", "rust"] as const) {
   test.skipIf(backend === "rust" && !NATIVE_AVAILABLE)(
@@ -165,7 +178,7 @@ for (const shape of ["before-begin", "regression", "unsafe-number", "after-delet
       writeFileSync(
         binary,
         `#!/usr/bin/env bun
-if (process.argv[2] === "--capabilities") {
+${fixtureLifeline(fixtureRegistry())}if (process.argv[2] === "--capabilities") {
   process.stdout.write('{"applyControl":true,"planIdentity":true,"applyActivity":true}\\n');
 } else {
   process.stdout.write(${JSON.stringify(events.map((event) => JSON.stringify(event)).join("\n") + "\n")});
@@ -655,7 +668,7 @@ test.skipIf(process.platform === "win32")(
     writeFileSync(
       binary,
       `#!/usr/bin/env bun
-import {writeFileSync} from "node:fs";
+${fixtureLifeline(fixtureRegistry())}import {writeFileSync} from "node:fs";
 if (process.argv[2] === "--capabilities") {
   process.stdout.write(JSON.stringify({applyControl:true}));
 } else {
@@ -689,7 +702,7 @@ function writeFakeEngine(path: string, marker: string, swapTo?: string): void {
   writeFileSync(
     path,
     `#!/usr/bin/env bun
-import {renameSync, writeFileSync} from "node:fs";
+${fixtureLifeline(fixtureRegistry())}import {renameSync, writeFileSync} from "node:fs";
 const arg = process.argv[2];
 if (arg === "--version") { process.stdout.write("sweep-engine 0.0.0\\n"); process.exit(0); }
 if (arg === "--capabilities") {
@@ -816,7 +829,7 @@ test.skipIf(process.platform === "win32")(
     writeFileSync(
       binary,
       `#!/usr/bin/env bun
-import {writeFileSync} from "node:fs";
+${fixtureLifeline(fixtureRegistry())}import {writeFileSync} from "node:fs";
 writeFileSync(${JSON.stringify(scanned)}, process.argv.slice(2).join(" "));
 process.exit(4);
 `,
@@ -901,7 +914,7 @@ for (const failure of ["exit", "bad-report"] as const) {
       writeFileSync(
         binary,
         `#!/usr/bin/env bun
-if (process.argv[2] === "--capabilities") {
+${fixtureLifeline(fixtureRegistry())}if (process.argv[2] === "--capabilities") {
   process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
   process.exit(0);
 }
@@ -936,7 +949,7 @@ test.skipIf(process.platform === "win32")(
     writeFileSync(
       binary,
       `#!/usr/bin/env bun
-if (process.argv[2] === "--capabilities") {
+${fixtureLifeline(fixtureRegistry())}if (process.argv[2] === "--capabilities") {
   process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
   process.exit(0);
 }
@@ -1014,7 +1027,9 @@ console.log(JSON.stringify({report: result.report, deleted}));
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       stderr += chunk;
     });
-    const watchdog = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    // The helper is detached into its own group; kill the group, not just
+    // the leader, and wait for it, so a failed assertion leaves nothing behind.
+    const watchdog = setTimeout(() => void killAndReap(child), 10_000);
     let code;
     try {
       code = await new Promise<number | null>((resolve, reject) => {
@@ -1023,6 +1038,7 @@ console.log(JSON.stringify({report: result.report, deleted}));
       });
     } finally {
       clearTimeout(watchdog);
+      await killAndReap(child);
     }
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const result = JSON.parse(stdout) as {
@@ -1103,7 +1119,7 @@ test.skipIf(process.platform === "win32")(
     writeFileSync(
       fakeScript,
       `#!${process.execPath}
-const args = process.argv.slice(2);
+${fixtureLifeline(fixtureRegistry())}const args = process.argv.slice(2);
 if (args.includes("--capabilities")) {
   process.stdout.write(JSON.stringify({ applyControl: true, planIdentity: true }) + "\\n");
   process.exit(0);
