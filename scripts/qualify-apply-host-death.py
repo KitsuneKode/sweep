@@ -88,6 +88,7 @@ base.mkdir(parents=True, exist_ok=True)
 
 PAUSE_AFTER = 4
 PAUSE_MS = 5000
+RELEASE_TREE_FILES = 50_000
 
 def make_fixture(root: Path) -> list[Path]:
     artifacts: list[Path] = []
@@ -112,6 +113,173 @@ def candidate_states(artifacts: list[Path]) -> dict[Path, frozenset[str] | None]
         except FileNotFoundError:
             states[artifact] = None
     return states
+
+def posix_process_rows() -> list[tuple[int, int, str]]:
+    output = subprocess.check_output(
+        ["ps", "-eo", "pid=,ppid=,comm="],
+        text=True,
+    )
+    rows: list[tuple[int, int, str]] = []
+    for line in output.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) != 3:
+            continue
+        try:
+            rows.append((int(parts[0]), int(parts[1]), parts[2]))
+        except ValueError:
+            continue
+    return rows
+
+def windows_process_rows() -> list[tuple[int, int, str]]:
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    invalid = ctypes.c_void_p(-1).value
+    if snapshot in (None, invalid):
+        raise RuntimeError(f"cannot snapshot Windows processes: error {ctypes.get_last_error()}")
+    rows: list[tuple[int, int, str]] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            raise RuntimeError(f"cannot read Windows process snapshot: error {ctypes.get_last_error()}")
+        while True:
+            rows.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return rows
+
+def process_rows() -> list[tuple[int, int, str]]:
+    if os.name == "nt":
+        return windows_process_rows()
+    return posix_process_rows()
+
+def is_sweep_engine(name: str) -> bool:
+    base = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base in {"sweep-engine", "sweep-engine.exe"}
+
+def destructive_engine_rows(host_pid: int) -> list[tuple[int, int, str]]:
+    rows = process_rows()
+    children: dict[int, list[int]] = {}
+    for child, parent, _name in rows:
+        children.setdefault(parent, []).append(child)
+    descendants: set[int] = set()
+    stack = [host_pid]
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, []):
+            if child in descendants:
+                continue
+            descendants.add(child)
+            stack.append(child)
+    engines = [
+        row
+        for row in rows
+        if row[0] in descendants and is_sweep_engine(row[2])
+    ]
+    if os.name != "nt":
+        return engines
+    # Windows has supervisor and worker processes with the same image name.
+    # The destructive worker is the leaf engine in that two-process chain.
+    engine_parent_ids = {
+        parent
+        for _pid, parent, name in rows
+        if is_sweep_engine(name)
+    }
+    leaves = [row for row in engines if row[0] not in engine_parent_ids]
+    return leaves or engines
+
+def wait_for_destructive_engine(host_pid: int, label: str, timeout: float = 10) -> list[tuple[int, int, str]]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = destructive_engine_rows(host_pid)
+        if rows:
+            return rows
+        time.sleep(0.01)
+    raise RuntimeError(f"{label}: native destructive engine process was not observable")
+
+def windows_process_alive(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    process = kernel32.OpenProcess(0x00101000, False, pid)
+    if not process:
+        return False
+    try:
+        # WAIT_OBJECT_0 means the process object is signaled (exited). Any
+        # timeout or unexpected wait result is conservatively treated as alive.
+        return kernel32.WaitForSingleObject(process, 0) != 0
+    finally:
+        kernel32.CloseHandle(process)
+
+def process_alive(pid: int) -> bool:
+    if os.name == "nt":
+        return windows_process_alive(pid)
+    result = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    states = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not states:
+        return False
+    state = states[-1]
+    return state.upper() != "STAT" and not state.startswith("Z")
+
+def require_processes_exited(rows: list[tuple[int, int, str]], label: str, timeout: float = 3) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        alive = [pid for pid, _parent, _name in rows if process_alive(pid)]
+        if not alive:
+            return
+        time.sleep(0.02)
+    alive = [pid for pid, _parent, _name in rows if process_alive(pid)]
+    raise RuntimeError(f"{label}: destructive native engine survived forced host death: {alive} from {rows}")
+
+def entry_count(path: Path) -> int:
+    try:
+        with os.scandir(path) as entries:
+            return sum(1 for _entry in entries)
+    except FileNotFoundError:
+        return 0
 
 def run_one(engine: str) -> None:
     with tempfile.TemporaryDirectory(prefix=f"sweep-host-death-{engine}-", dir=base) as owned:
@@ -157,10 +325,22 @@ def run_one(engine: str) -> None:
         # contents before killing: a surviving process must not remove entries
         # from an existing candidate even if the candidate root itself remains.
         paused_state = candidate_states(artifacts)
+        # Rust deletion belongs to a native child (the leaf worker inside the
+        # Windows job). Recording and requiring that process to exit proves the
+        # hard host-death stop rather than merely the cooperative cancel flag.
+        # JS deletion runs in the host process killed below, so it has no
+        # separate destructive engine pid to observe.
+        engine_processes = (
+            wait_for_destructive_engine(proc.pid, engine)
+            if engine == "rust"
+            else []
+        )
         # Killing here is deterministic mid-apply: PAUSE_AFTER candidates
         # completed and the remaining candidates are still selected but unattempted.
         proc.kill()
         proc.wait(timeout=5)
+        if engine_processes:
+            require_processes_exited(engine_processes, engine)
         at_kill = remaining_candidates(artifacts)
         if at_kill == 0:
             raise RuntimeError(f"{engine}: deletion completed before forced host death; qualification did not inject mid-apply")
@@ -219,6 +399,102 @@ def run_one(engine: str) -> None:
             raise RuntimeError(f"{engine}: recover did not observe dead lock owner: {active}")
         print(f"ok: {engine} host kill stopped deletion ({at_kill}->{later} candidate artifacts), journal unknown, lock owner diagnosable")
 
+def run_release_tree_case() -> None:
+    """Kill the production-shaped host during one large release-engine tree."""
+    with tempfile.TemporaryDirectory(prefix="sweep-host-death-release-", dir=base) as owned:
+        root = Path(owned)
+        artifact = root / "project-release/node_modules"
+        artifact.mkdir(parents=True)
+        for index in range(RELEASE_TREE_FILES):
+            (artifact / f"entry-{index:05d}").write_bytes(b"x")
+        initial_count = entry_count(artifact)
+        if initial_count != RELEASE_TREE_FILES:
+            raise RuntimeError(f"release fixture count mismatch: {initial_count}")
+        initial_mtime = artifact.stat().st_mtime_ns
+
+        config = root / "config"
+        env = {
+            **os.environ,
+            "HOME": str(root / "home"),
+            "TMPDIR": str(root / "tmp"),
+            "XDG_CONFIG_HOME": str(config),
+            "SWEEP_CONFIG_DIR": str(config),
+            "SWEEP_ENGINE_PATH": str(release_engine),
+        }
+        env.pop("SWEEP_TEST_PAUSE_AFTER_DELETED", None)
+        env.pop("SWEEP_TEST_PAUSE_MS", None)
+        (root / "home").mkdir()
+        (root / "tmp").mkdir()
+        proc = subprocess.Popen(
+            [bun, str(cli), "clean", str(root), "--yes", "--engine", "rust", "--json"],
+            cwd=REPO,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        label = "release single-tree host death"
+        try:
+            # Discover the destructive child before deletion begins. On Windows
+            # this is the leaf worker inside the kill-on-close job.
+            engine_processes = wait_for_destructive_engine(proc.pid, label)
+            started = time.monotonic()
+            last_count_probe = 0.0
+            deletion_started = False
+            while time.monotonic() - started < 30:
+                if proc.poll() is not None:
+                    out, err = proc.communicate(timeout=1)
+                    raise RuntimeError(
+                        "release host exited before the single-tree injection: "
+                        f"rc={proc.returncode}\n{out.decode(errors='replace')}\n{err.decode(errors='replace')}"
+                    )
+                try:
+                    current_mtime = artifact.stat().st_mtime_ns
+                except FileNotFoundError as error:
+                    raise RuntimeError("release candidate root disappeared before the host could be killed") from error
+                if current_mtime != initial_mtime:
+                    deletion_started = True
+                    break
+                # Directory mtimes are the cheap fast path. Count probes are the
+                # portable fallback for filesystems with coarse or delayed timestamps.
+                now = time.monotonic()
+                if now - last_count_probe >= 0.005:
+                    last_count_probe = now
+                    if entry_count(artifact) != initial_count:
+                        deletion_started = True
+                        break
+                time.sleep(0.0005)
+            if not deletion_started:
+                raise RuntimeError("release single-tree deletion did not start within 30s")
+
+            proc.kill()
+            proc.wait(timeout=5)
+            require_processes_exited(engine_processes, label)
+
+            # Once the destructive process is gone, the current tree must be frozen.
+            # Requiring a partial count also proves the kill landed inside this tree,
+            # not before removal started or after remove_dir_all had finished.
+            time.sleep(0.2)
+            frozen = entry_count(artifact)
+            time.sleep(0.5)
+            later = entry_count(artifact)
+            if later != frozen:
+                raise RuntimeError(f"release single-tree deletion continued after host death ({frozen}->{later})")
+            if not 0 < later < initial_count:
+                raise RuntimeError(
+                    "release single-tree host death did not land inside removal "
+                    f"({later} of {initial_count} entries remain)"
+                )
+            print(f"ok: release engine host kill froze one large directory at {later}/{initial_count} entries")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+
 engines = ["rust", "js"] if options.engine == "both" else [options.engine]
 for name in engines:
     run_one(name)
+run_release_tree_case()

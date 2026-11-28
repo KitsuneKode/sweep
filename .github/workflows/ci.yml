@@ -328,6 +328,10 @@ jobs:
         shell: bash
         run: python3 scripts/qualify-apply-host-death.py --engine both --files 2048
 
+      - name: Qualify terminal job control during active native removal (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python3 scripts/qualify-apply-suspension.py
+
       - name: Install local tarballs and verify owned scan-save-apply
         run: bun run scripts/smoke-package.ts --online
 
