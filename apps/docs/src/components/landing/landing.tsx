@@ -897,7 +897,8 @@ function Start() {
           void copy();
         }}
       >
-        <h2 id="start-title">
+        <h2 id="start-title">Point sweep at your projects and copy the first scan.</h2>
+        <p className="sw-start-line">
           Point sweep at{" "}
           <input
             aria-label="Folder to scan"
@@ -907,7 +908,7 @@ function Start() {
             autoCapitalize="off"
           />{" "}
           and <button type="submit">{copied ? "copied" : "copy"}</button>
-        </h2>
+        </p>
         <p className="sw-start-note" aria-live="polite">
           {copied ? "Copied " : "Copies "}
           <code>{command}</code>. Scanning changes nothing; the queue starts empty.

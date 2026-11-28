@@ -1733,7 +1733,17 @@ body:has(.sw) {
   min-inline-size: min(100%, 60%);
 }
 .sw-start h2 {
+  max-inline-size: 15ch;
   line-height: 1.12;
+}
+.sw-start-line {
+  margin-block-start: 1rem;
+  font-family: var(--font-display);
+  font-size: var(--step-h2);
+  font-weight: 560;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  text-wrap: balance;
 }
 .sw-start-form input {
   inline-size: 6.5em;

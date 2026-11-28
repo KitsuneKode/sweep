@@ -8,7 +8,6 @@ import {
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/react";
 import { LoadError, NotFound } from "../components/not-found";
-import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import css from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -41,15 +40,19 @@ function Root() {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              'try{var t=localStorage.getItem("sweep-theme");var d=t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",d);document.documentElement.classList.toggle("light",!d);document.documentElement.style.colorScheme=d?"dark":"light"}catch(e){var cd=matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",cd);document.documentElement.classList.toggle("light",!cd)}',
+          }}
+        />
         <HeadContent />
       </head>
       <body className="flex min-h-screen flex-col">
-        <RootProvider>
-          <a href="#main-content" className="sr-only focus:not-sr-only">
-            Skip to content
-          </a>
-          <Outlet />
-        </RootProvider>
+        <a href="#main-content" className="sr-only focus:not-sr-only">
+          Skip to content
+        </a>
+        <Outlet />
         <Insights />
         <Scripts />
       </body>
