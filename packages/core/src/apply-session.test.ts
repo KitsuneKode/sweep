@@ -813,14 +813,18 @@ test("an unreadable lock owner never yields a complete journal", async () => {
   expect(recovered.candidates[0]).toMatchObject({ status: "unknown", recordedStatus: "removed" });
 });
 
-test.skipIf(process.platform === "win32")(
+// Linux only: PATH_MAX (4096) admits a journal path long enough to push the
+// owner record past the old 4 KiB read bound; macOS caps paths at 1024.
+test.skipIf(process.platform !== "linux")(
   "a long-path owner record the writer accepts is one the reader can read",
   async () => {
     const plan = await fixture();
     // Two deep absolute paths push the owner record past the old 4 KiB read bound.
     let config = roots[0]!;
-    while (config.length < 3880)
-      config = join(config, "c".repeat(Math.min(200, 3880 - config.length)));
+    // The journal path is the config path plus 66 bytes and must stay under
+    // PATH_MAX; the owner record adds the target and fixed fields on top.
+    while (config.length < 4000)
+      config = join(config, "c".repeat(Math.max(1, Math.min(200, 3999 - config.length))));
     process.env.SWEEP_CONFIG_DIR = config;
     const session = beginApplySession(plan, "js");
     try {
