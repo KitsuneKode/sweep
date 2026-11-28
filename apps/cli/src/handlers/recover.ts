@@ -11,14 +11,33 @@ export async function handleRecover(
   warnIgnoredOptions(options, "recover", { except: ["--json"] });
   try {
     const report = recoverApplyJournal(resolve(options.journal));
-    if (options.json) writeJson(report);
+    if (options.json) writeJson({ ...report, schemaVersion: safeSchema(report.schemaVersion) });
     else {
       const label = report.complete
         ? "Completed"
         : `${report.health[0]!.toUpperCase()}${report.health.slice(1)}`;
       console.log(`${label} apply journal: ${sanitizeTerminalText(report.journalPath)}`);
       console.log(`Target: ${sanitizeTerminalText(report.targetDir || "unavailable")}`);
-      console.log(`Schema: ${report.schemaVersion ?? "unavailable"}`);
+      // The parser admits only a safe integer here; format it as one anyway so a
+      // journal can never place raw text on the terminal through this line.
+      console.log(`Schema: ${formatSchema(report.schemaVersion)}`);
+      console.log(
+        `Receipt: ${
+          report.receipt === "committed"
+            ? "committed"
+            : report.receipt === "provisional"
+              ? "provisional (written, but its commit record never followed a successful sync)"
+              : "none"
+        }`,
+      );
+      if (report.trustIssue)
+        console.log(
+          `Untrusted journal: ${report.trustIssue.replace(/_/g, " ")}. Its records are not evidence; it is never pruned automatically.`,
+        );
+      if (report.lockOwnerUnknown)
+        console.log(
+          "Apply lock held with an unreadable owner record: it may reference this journal.",
+        );
       if (report.stopped !== undefined)
         console.log(`Stopped early: ${report.stopped ? "yes" : "no"}`);
       if (report.parseError)
@@ -44,8 +63,17 @@ export async function handleRecover(
         );
     }
     await drainStdout();
-    exitWith(report.complete ? EXIT.OK : EXIT.WARN);
+    exitWith(report.complete && !report.lockOwnerUnknown ? EXIT.OK : EXIT.WARN);
   } catch (error) {
     handleFatalError(error, { json: options.json });
   }
+}
+
+function safeSchema(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function formatSchema(value: unknown): string {
+  const schema = safeSchema(value);
+  return schema === undefined ? "unavailable" : String(schema);
 }
