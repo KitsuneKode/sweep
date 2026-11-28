@@ -25,6 +25,8 @@ import { resolveSelectedCandidates } from "./planner.js";
 const MAX_READ_BYTES = 64 * 1024 * 1024;
 const MAX_LINE = 64 * 1024;
 const MAX_ID = 256;
+/** Two absolute paths (journal and target, each JSON-escaped) plus fixed fields. */
+const MAX_OWNER_BYTES = 64 * 1024;
 export const APPLY_JOURNAL_SCHEMA_VERSION = 2;
 export const APPLY_JOURNAL_RETENTION = Object.freeze({
   maxFiles: 64,
@@ -49,11 +51,10 @@ function trustReason(issue: PosixTrustIssue | "unsafe_directory"): string {
         : "is group-writable by another group";
 }
 
-/** Create (if needed) and verify a private directory. Every directory entry
- * this call creates is synced into its parent before the caller can admit a
- * deletion, so a power loss cannot drop first-run journal state. */
+/** Create (if needed) and verify a private directory. Durability of the new
+ * entries is established separately, before any journal is armed. */
 function privateDirectory(path: string): void {
-  const firstCreated = mkdirSync(path, { recursive: true, mode: 0o700 });
+  mkdirSync(path, { recursive: true, mode: 0o700 });
   const meta = lstatSync(path);
   if (!meta.isDirectory() || meta.isSymbolicLink()) {
     throw new GuardrailError(`Unsafe apply journal directory: ${path}`);
@@ -67,25 +68,47 @@ function privateDirectory(path: string): void {
       `Unsafe apply journal directory: ${path} ${trustReason(trustIssue)}; tighten permissions with \`chmod 700\` (or \`chmod go-w\`)`,
     );
   }
-  if (firstCreated === undefined) {
-    // An earlier run may have crashed before syncing this entry. Best effort:
-    // an unreadable (execute-only) parent must not block every apply.
-    try {
-      syncDirectory(dirname(path));
-    } catch {
-      /* Pre-existing entry; the kernel has had time to write it back. */
-    }
-    return;
+}
+
+const ANCESTRY_MARKER = ".ancestry-durable";
+
+/** The config root's own directory entry, and any ancestors an earlier
+ * attempt created, must be durable before a journal can be armed. Whether
+ * that holds is sticky state, not "did this call create it": a failed or
+ * crashed first attempt leaves the directory behind unsynced. Until the
+ * marker exists, every apply re-syncs the ancestry (each directory up to and
+ * including the first one this user does not own) and refuses on failure.
+ * The marker is written and synced only after those syncs succeed. */
+function ensureConfigAncestryDurable(root: string): void {
+  const marker = join(root, ANCESTRY_MARKER);
+  try {
+    const meta = lstatSync(marker);
+    if (meta.isFile() && !meta.isSymbolicLink()) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  // Sync the parent of the deepest new directory first, then upward to the
-  // parent of the first one created. These entries are new: failure refuses.
-  let cursor = path;
+  const uid = process.getuid?.();
+  let dir = dirname(root);
   while (true) {
-    const parent = dirname(cursor);
-    syncDirectory(parent);
-    if (cursor === firstCreated || parent === cursor) break;
-    cursor = parent;
+    syncDirectory(dir);
+    const parent = dirname(dir);
+    if (parent === dir || uid === undefined || lstatSync(dir).uid !== uid) break;
+    dir = parent;
   }
+  let fd: number | undefined;
+  try {
+    fd = openSync(
+      marker,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    fsyncSync(fd);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  syncDirectory(root);
 }
 
 /** Directory fsync makes entry creation, rename and unlink durable. Windows
@@ -129,6 +152,8 @@ export interface ApplyJournalInventoryEntry {
   armed: boolean;
   referenced: boolean;
   stale: boolean;
+  /** Committed, but with outcomes the writer recorded as unknown. */
+  uncertain: boolean;
   parseError?: string;
 }
 
@@ -143,6 +168,8 @@ export interface ApplyJournalInventory {
   unreadable: number;
   stale: number;
   referenced: number;
+  /** Committed journals holding outcomes of unknown durability. */
+  uncertain: number;
   /** More directory entries exist than one inventory reads. */
   truncated: boolean;
   /** The apply lock is held but its owner record is empty or unreadable; no
@@ -166,6 +193,7 @@ function emptyInventory(): ApplyJournalInventory {
     unreadable: 0,
     stale: 0,
     referenced: 0,
+    uncertain: 0,
     truncated: false,
     lockOwnerUnknown: false,
   };
@@ -201,6 +229,7 @@ export function inspectApplyJournals(): ApplyJournalInventory {
   const lock = readApplyLockStatus();
   const lockOwnerUnknown = lock.held && lock.owner === undefined;
   const referencedPath = lock.owner ? resolve(lock.owner.journalPath) : undefined;
+  const referencedIdentity = lock.owner?.journalIdentity;
   const entries: ApplyJournalInventoryEntry[] = [];
   const parseQueue: Array<{ entry: ApplyJournalInventoryEntry; name: string }> = [];
   for (const name of names.sort()) {
@@ -217,8 +246,12 @@ export function inspectApplyJournals(): ApplyJournalInventory {
         health: "invalid",
         complete: false,
         armed: false,
-        referenced,
+        referenced:
+          referenced ||
+          (referencedIdentity?.device === String(meta.dev) &&
+            referencedIdentity.inode === String(meta.ino)),
         stale: false,
+        uncertain: false,
         parseError: "not a regular apply journal file",
       };
       entries.push(entry);
@@ -236,6 +269,7 @@ export function inspectApplyJournals(): ApplyJournalInventory {
         armed: false,
         referenced,
         stale: false,
+        uncertain: false,
         parseError: error instanceof Error ? error.message : String(error),
       });
     }
@@ -255,6 +289,9 @@ export function inspectApplyJournals(): ApplyJournalInventory {
       entry.health = report.health;
       entry.complete = report.complete;
       entry.armed = report.armed;
+      entry.uncertain = report.uncertain > 0;
+      // A session-ID match is a reference too, whatever path the owner spelled.
+      if (report.activeSession) entry.referenced = true;
       entry.stale =
         !report.complete && entry.referenced && report.activeSession?.processStatus === "not_found";
       if (report.parseError) entry.parseError = report.parseError;
@@ -277,6 +314,7 @@ export function inspectApplyJournals(): ApplyJournalInventory {
     unreadable: count("unreadable"),
     stale: entries.filter((entry) => entry.stale).length,
     referenced: entries.filter((entry) => entry.referenced).length,
+    uncertain: entries.filter((entry) => entry.uncertain).length,
     truncated,
     lockOwnerUnknown,
   };
@@ -307,7 +345,10 @@ function pruneWhileLocked(now: number): ApplyJournalPruneResult {
       ],
     };
   const healthy = inventory.entries
-    .filter((entry) => entry.health === "healthy" && entry.complete && !entry.referenced)
+    .filter(
+      (entry) =>
+        entry.health === "healthy" && entry.complete && !entry.referenced && !entry.uncertain,
+    )
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
   const removable = new Map<string, ApplyJournalInventoryEntry>();
   healthy.forEach((entry, index) => {
@@ -416,6 +457,13 @@ interface HeldLock {
 
 function acquireApplyLock(root: string, owner: LockOwner): HeldLock {
   const lock = join(root, "apply.lock");
+  const ownerRecord = Buffer.from(JSON.stringify(owner));
+  // Readers refuse a larger record; never write one they would call unreadable.
+  if (ownerRecord.length > MAX_OWNER_BYTES)
+    throw new ApplyRefusedError(
+      `The apply lock owner record would be ${ownerRecord.length} bytes, over its ${MAX_OWNER_BYTES}-byte bound. Use shorter config and target paths. Nothing removed by this request.`,
+      "resource_limit_exceeded",
+    );
   try {
     mkdirSync(lock, { mode: 0o700 });
   } catch (error) {
@@ -462,7 +510,7 @@ function acquireApplyLock(root: string, owner: LockOwner): HeldLock {
   try {
     const fd = openSync(join(lock, "owner.json"), "wx", 0o600);
     try {
-      writeAll(fd, Buffer.from(JSON.stringify(owner)));
+      writeAll(fd, ownerRecord);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -484,7 +532,10 @@ export interface ApplySession {
   close(): void;
 }
 
-type JournalStatus = "removed" | "failed" | "unattempted" | "trash" | "covered";
+/** `unknown` is written only for a trash move whose rename happened but whose
+ * directories could not be synced: its `trash_move` keeps the destination. */
+type JournalStatus = "removed" | "failed" | "unattempted" | "trash" | "covered" | "unknown";
+type JournalTrashMove = { path: string; destination: string; durable?: false };
 
 /** All CLI applies sharing a config directory serialize, including overlapping
  * scan roots. Stale locks are never guessed safe: a detached native child may
@@ -499,7 +550,10 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
   const selected = resolveSelectedCandidates(plan);
   const root = sweepConfigDir();
   privateDirectory(root);
+  ensureConfigAncestryDurable(root);
   const journals = join(root, "journals");
+  // Its entry in root becomes durable through the root sync that the lock
+  // acquisition performs before the journal is armed.
   privateDirectory(journals);
   const sessionId = randomUUID();
   const journalPath = join(journals, `${Date.now()}-${sessionId}.jsonl`);
@@ -550,6 +604,7 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
         sessionId,
         path: candidate.path,
         destination: `${trashDir}/${candidate.path}-511/payload`,
+        durable: false,
       }).length;
   }
   const receiptId = randomUUID();
@@ -633,9 +688,7 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
         for (const outcome of statuses.outcomes)
           append(line({ type: "outcome", sessionId, ...outcome }));
         for (const move of statuses.trashMoves)
-          append(
-            line({ type: "trash_move", sessionId, path: move.path, destination: move.destination }),
-          );
+          append(line({ type: "trash_move", sessionId, ...move }));
         // Outcomes must be durable before the receipt, and the receipt before
         // its commit record. A receipt is only provisional evidence until the
         // commit record follows a successful sync.
@@ -678,7 +731,7 @@ function journalStatuses(
   trashDir: string | undefined,
 ): {
   outcomes: Array<{ candidateId: string; status: JournalStatus; coveredBy?: string }>;
-  trashMoves: Array<{ path: string; destination: string }>;
+  trashMoves: JournalTrashMove[];
 } {
   const byId = new Map(selected.map((candidate) => [candidate.id, candidate]));
   if (
@@ -717,28 +770,56 @@ function journalStatuses(
   const moves = report.trashMoves ?? [];
   if (!Array.isArray(moves) || (!trashDir && moves.length > 0))
     throw new Error("Apply report has trash moves outside trash mode");
-  const unmatched = new Map<string, number>();
-  for (const outcome of reported.values())
-    if (outcome.status === "deleted" && trashDir) {
-      const path = byId.get(outcome.candidateId)!.path;
-      unmatched.set(path, (unmatched.get(path) ?? 0) + 1);
-    }
-  const trashMoves: Array<{ path: string; destination: string }> = [];
+  // A durable move belongs to exactly one deleted selection. A non-durable
+  // move (renamed, then a directory sync failed) belongs to exactly one failed
+  // operation, which the journal then records as unknown with its destination.
+  const durableMoves = new Map<string, number>();
+  const uncertainMoves = new Map<string, string>();
   for (const move of moves) {
-    if (typeof move?.path !== "string" || typeof move.destination !== "string")
+    if (
+      typeof move?.path !== "string" ||
+      typeof move.destination !== "string" ||
+      (move.durable !== undefined && move.durable !== false)
+    )
       throw new Error("Invalid trash move in apply report");
-    const remaining = unmatched.get(move.path) ?? 0;
-    if (remaining === 0) throw new Error("Trash move does not match a moved selection");
-    unmatched.set(move.path, remaining - 1);
-    trashMoves.push({ path: move.path, destination: move.destination });
+    if (move.durable === false) {
+      if (uncertainMoves.has(move.path)) throw new Error("Duplicate non-durable trash move");
+      uncertainMoves.set(move.path, move.destination);
+    } else durableMoves.set(move.path, (durableMoves.get(move.path) ?? 0) + 1);
   }
-  if ([...unmatched.values()].some((remaining) => remaining !== 0))
-    throw new Error("Moved selection has no trash move record");
+  const trashMoves: JournalTrashMove[] = [];
+  const statuses = new Map<string, JournalStatus>();
+  for (const candidate of selected) {
+    const outcome = reported.get(candidate.id)!;
+    let status: JournalStatus =
+      outcome.status === "deleted" ? (trashDir ? "trash" : "removed") : outcome.status;
+    if (status === "trash") {
+      const remaining = durableMoves.get(candidate.path) ?? 0;
+      if (remaining === 0) throw new Error("Moved selection has no trash move record");
+      durableMoves.set(candidate.path, remaining - 1);
+    } else if (
+      status === "failed" &&
+      outcome.coveredBy === undefined &&
+      uncertainMoves.has(candidate.path)
+    ) {
+      status = "unknown";
+      trashMoves.push({
+        path: candidate.path,
+        destination: uncertainMoves.get(candidate.path)!,
+        durable: false,
+      });
+      uncertainMoves.delete(candidate.path);
+    }
+    statuses.set(candidate.id, status);
+  }
+  if (uncertainMoves.size > 0 || [...durableMoves.values()].some((remaining) => remaining !== 0))
+    throw new Error("Trash move does not match a moved selection");
+  for (const move of moves)
+    if (move.durable !== false) trashMoves.push({ path: move.path, destination: move.destination });
   return {
     outcomes: selected.map((candidate) => {
       const outcome = reported.get(candidate.id)!;
-      const status: JournalStatus =
-        outcome.status === "deleted" ? (trashDir ? "trash" : "removed") : outcome.status;
+      const status = statuses.get(candidate.id)!;
       return {
         candidateId: candidate.id,
         status,
@@ -753,7 +834,14 @@ export interface ApplyLockStatus {
   held: boolean;
   lockPath: string;
   ageMs?: number;
-  owner?: { sessionId: string; pid: number; journalPath: string; targetDir: string };
+  owner?: {
+    sessionId: string;
+    pid: number;
+    journalPath: string;
+    targetDir: string;
+    /** File identity of `journalPath` when it exists; aliases match by this. */
+    journalIdentity?: { device: string; inode: string };
+  };
   processStatus?: "running" | "not_found" | "unknown";
   detail?: string;
 }
@@ -786,7 +874,11 @@ export function readApplyLockStatus(): ApplyLockStatus {
       constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0),
     );
     const ownerMeta = fstatSync(fd, { bigint: true });
-    if (ownerMeta.dev !== before.dev || ownerMeta.ino !== before.ino || ownerMeta.size > 4096n)
+    if (
+      ownerMeta.dev !== before.dev ||
+      ownerMeta.ino !== before.ino ||
+      ownerMeta.size > BigInt(MAX_OWNER_BYTES)
+    )
       throw new Error("owner file changed or oversized");
     const bytes = Buffer.alloc(Number(ownerMeta.size));
     let offset = 0;
@@ -817,6 +909,13 @@ export function readApplyLockStatus(): ApplyLockStatus {
       journalPath: owner.journalPath,
       targetDir: owner.targetDir,
     };
+    try {
+      const journal = lstatSync(owner.journalPath, { bigint: true });
+      if (journal.isFile() && !journal.isSymbolicLink())
+        status.owner.journalIdentity = { device: String(journal.dev), inode: String(journal.ino) };
+    } catch {
+      /* Not created yet, or unreadable: session ID and path still match. */
+    }
     try {
       process.kill(owner.pid, 0);
       status.processStatus = "running";
@@ -867,8 +966,13 @@ export interface RecoveredApplyJournal {
     recordedStatus?: RecoveredApplyOutcomeStatus;
   }>;
   /** Uncommitted move records from an incomplete journal, for inspection only. */
-  recordedTrashMoves?: Array<{ path: string; destination: string }>;
-  trashMoves: Array<{ path: string; destination: string }>;
+  recordedTrashMoves?: Array<{ path: string; destination: string; durable?: false }>;
+  /** Committed moves. `durable: false` marks a payload that reached its
+   * destination but whose directories could not be synced. */
+  trashMoves: Array<{ path: string; destination: string; durable?: false }>;
+  /** Committed outcomes the writer itself recorded as unknown (a trash move
+   * whose durability could not be established). Never prunable. */
+  uncertain: number;
 }
 
 function validSessionId(value: unknown): value is string {
@@ -948,8 +1052,11 @@ export function recoverApplyJournal(
     const receiptConsistent = (): boolean => {
       if (outcomes.size !== candidates.size) return false;
       const pendingMoves = new Map<string, number>();
-      for (const move of trashMoves)
-        pendingMoves.set(move.path, (pendingMoves.get(move.path) ?? 0) + 1);
+      const pendingUncertain = new Map<string, number>();
+      for (const move of trashMoves) {
+        const pending = move.durable === false ? pendingUncertain : pendingMoves;
+        pending.set(move.path, (pending.get(move.path) ?? 0) + 1);
+      }
       for (const [candidateId, outcome] of outcomes) {
         const target =
           outcome.coveredBy === undefined ? undefined : outcomes.get(outcome.coveredBy);
@@ -959,20 +1066,26 @@ export function recoverApplyJournal(
         } else if (outcome.status === "failed") {
           if (
             outcome.coveredBy !== undefined &&
-            (!target || target.status !== "failed" || target.coveredBy !== undefined)
+            (!target ||
+              (target.status !== "failed" && target.status !== "unknown") ||
+              target.coveredBy !== undefined)
           )
             return false;
         } else if (outcome.coveredBy !== undefined) return false;
         if (outcome.status === "removed" && trashMode) return false;
-        if (outcome.status === "trash") {
+        if (outcome.status === "trash" || outcome.status === "unknown") {
+          // unknown is only ever a trash move with uncertain durability.
           if (!trashMode) return false;
+          const pending = outcome.status === "trash" ? pendingMoves : pendingUncertain;
           const path = candidates.get(candidateId)!.path;
-          const remaining = pendingMoves.get(path) ?? 0;
+          const remaining = pending.get(path) ?? 0;
           if (remaining === 0) return false;
-          pendingMoves.set(path, remaining - 1);
+          pending.set(path, remaining - 1);
         }
       }
-      return [...pendingMoves.values()].every((remaining) => remaining === 0);
+      return [...pendingMoves.values(), ...pendingUncertain.values()].every(
+        (remaining) => remaining === 0,
+      );
     };
 
     const consume = (text: string) => {
@@ -1082,7 +1195,7 @@ export function recoverApplyJournal(
         const validStatuses =
           schemaVersion === 1
             ? ["deleted", "failed", "covered", "unattempted"]
-            : ["removed", "failed", "unattempted", "trash", "covered"];
+            : ["removed", "failed", "unattempted", "trash", "covered", "unknown"];
         if (
           !armed ||
           !boundedString(r.candidateId, MAX_ID) ||
@@ -1105,12 +1218,17 @@ export function recoverApplyJournal(
           !armed ||
           !absolutePath(r.path) ||
           !absolutePath(r.destination) ||
+          (r.durable !== undefined && (schemaVersion !== 2 || r.durable !== false)) ||
           trashMoves.length >= candidates.size
         ) {
           fail("Invalid trash receipt");
           return;
         }
-        trashMoves.push({ path: r.path, destination: r.destination });
+        trashMoves.push({
+          path: r.path,
+          destination: r.destination,
+          ...(r.durable === false ? { durable: false as const } : {}),
+        });
       } else if (schemaVersion === 1 && r.type === "complete") {
         if (
           !armed ||
@@ -1178,15 +1296,22 @@ export function recoverApplyJournal(
       fail(`Untrusted apply journal: ${trustIssue.subject} ${trustReason(trustIssue.issue)}`);
 
     const lock = options.lock ?? readApplyLockStatus();
+    // Keyed to the journal itself, never only to a path spelling: an alias
+    // (symlinked config dir, hard link, bind mount) names the same inode.
     const activeSession =
-      lock.owner && resolve(lock.owner.journalPath) === resolve(path)
+      lock.owner &&
+      ((sessionId !== undefined && lock.owner.sessionId === sessionId) ||
+        (lock.owner.journalIdentity?.device === String(meta.dev) &&
+          lock.owner.journalIdentity.inode === String(meta.ino)) ||
+        resolve(lock.owner.journalPath) === resolve(path))
         ? { pid: lock.owner.pid, processStatus: lock.processStatus ?? ("unknown" as const) }
         : undefined;
     const lockOwnerUnknown = lock.held && lock.owner === undefined;
     const committed = !parseError && (schemaVersion === 1 ? receiptSeen : commitSeen);
     // The owner releases the lock only after its commit is durable. While the
-    // lock still names this journal, the commit itself is not established.
-    const complete = committed && activeSession === undefined;
+    // lock names this journal, or names an owner nobody can read (it may be
+    // this journal), the commit itself is not established.
+    const complete = committed && activeSession === undefined && !lockOwnerUnknown;
     if (!parseError) health = complete ? "healthy" : "incomplete";
 
     for (const candidate of candidates.values()) {
@@ -1223,6 +1348,9 @@ export function recoverApplyJournal(
       ...(stopped !== undefined ? { stopped } : {}),
       candidates: [...candidates.values()],
       trashMoves: complete ? trashMoves : [],
+      uncertain: complete
+        ? [...outcomes.values()].filter((outcome) => outcome.status === "unknown").length
+        : 0,
       ...(!complete && trashMoves.length > 0 ? { recordedTrashMoves: trashMoves } : {}),
     };
   } finally {

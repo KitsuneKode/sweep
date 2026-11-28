@@ -182,7 +182,8 @@ export async function collectDoctorChecks(
       journalInventory.torn +
       journalInventory.invalid +
       journalInventory.unsupported +
-      journalInventory.unreadable
+      journalInventory.unreadable +
+      journalInventory.uncertain
     : 1;
   const journalsOk =
     journalInventoryError === undefined &&
@@ -193,7 +194,7 @@ export async function collectDoctorChecks(
     ? `inventory unavailable: ${journalInventoryError}`
     : journalInventory!.entries.length === 0
       ? "no journals"
-      : `${journalInventory!.entries.length} journal(s) · ${journalInventory!.healthy} healthy · ${journalInventory!.incomplete} incomplete · ${journalInventory!.torn} torn · ${journalInventory!.invalid + journalInventory!.unsupported + journalInventory!.unreadable} invalid · ${journalInventory!.stale} stale${journalInventory!.truncated ? " · more entries than one inventory reads" : ""}${journalInventory!.lockOwnerUnknown ? " · lock owner unreadable (retention paused)" : ""}`;
+      : `${journalInventory!.entries.length} journal(s) · ${journalInventory!.healthy} healthy · ${journalInventory!.incomplete} incomplete · ${journalInventory!.torn} torn · ${journalInventory!.invalid + journalInventory!.unsupported + journalInventory!.unreadable} invalid · ${journalInventory!.stale} stale${journalInventory!.uncertain ? ` · ${journalInventory!.uncertain} with outcomes of unknown durability` : ""}${journalInventory!.truncated ? " · more entries than one inventory reads" : ""}${journalInventory!.lockOwnerUnknown ? " · lock owner unreadable (retention paused)" : ""}`;
   const rootIdentity = readFilesystemIdentity(targetDir);
   const targetOk = targetIsDirectory(targetDir);
   const configOk = configLoadError === undefined && configValidity.ok;

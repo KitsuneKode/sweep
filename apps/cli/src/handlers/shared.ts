@@ -884,7 +884,7 @@ export async function executePlanDeletion(
       // The backend ran but its receipt is not durable: the outcome is not
       // established. The session keeps the apply lock; never report success.
       throw new ApplyOutcomeUnknownError(
-        `Apply ran, but its journal receipt could not be committed (${journalError instanceof Error ? journalError.message : String(journalError)}). The backend reported ${report.deletedCount} removed and ${report.failedCount} failed; that report is not durable. Inspect the tree and \`sweep recover ${session.journalPath}\`. The apply lock stays held.`,
+        `Apply ran, but its journal receipt could not be committed (${journalError instanceof Error ? journalError.message : String(journalError)}). The backend reported ${report.deletedCount} removed and ${report.failedCount} failed; that report is not durable. Inspect the tree and \`sweep recover --journal ${session.journalPath}\`. The apply lock stays held.`,
       );
     }
     noteApplyReportTrusted();

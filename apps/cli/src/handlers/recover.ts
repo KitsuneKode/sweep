@@ -34,6 +34,10 @@ export async function handleRecover(
         console.log(
           `Untrusted journal: ${report.trustIssue.replace(/_/g, " ")}. Its records are not evidence; it is never pruned automatically.`,
         );
+      for (const move of report.trashMoves.filter((entry) => entry.durable === false))
+        console.log(
+          `Moved, durability unknown: ${sanitizeTerminalText(move.path)} -> ${sanitizeTerminalText(move.destination)}. The payload was at the destination, but its directories could not be synced.`,
+        );
       if (report.lockOwnerUnknown)
         console.log(
           "Apply lock held with an unreadable owner record: it may reference this journal.",
@@ -63,7 +67,7 @@ export async function handleRecover(
         );
     }
     await drainStdout();
-    exitWith(report.complete && !report.lockOwnerUnknown ? EXIT.OK : EXIT.WARN);
+    exitWith(report.complete && report.uncertain === 0 ? EXIT.OK : EXIT.WARN);
   } catch (error) {
     handleFatalError(error, { json: options.json });
   }

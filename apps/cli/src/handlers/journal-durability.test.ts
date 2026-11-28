@@ -12,6 +12,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -265,6 +266,35 @@ linuxOnly(
       activeSession: { processStatus: "not_found" },
     });
     expect(existsSync(own[0]!)).toBe(true);
+  },
+  30_000,
+);
+
+// Final review blocker 1: after EIO at the commit fsync, no spelling of the
+// same journal inode may certify it while the lock still names the session.
+linuxOnly(
+  "EIO at the commit fsync stays uncertified through an alias of the config directory",
+  async () => {
+    const f = await fixture();
+    const child = applyChild(f, "eio:commit");
+    const [exitCode, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stderr as ReadableStream).text(),
+    ]);
+    expect(exitCode).toBe(4);
+    expect(JSON.parse(stderr.trim().split("\n").at(-1)!)).toMatchObject({
+      applyOutcome: "unknown",
+    });
+    const [journal] = journalsOf(f.config);
+    const alias = join(f.root, "alias");
+    symlinkSync(f.config, alias);
+    for (const path of [journal!, join(alias, "journals", journal!.split("/").at(-1)!)]) {
+      const recovered = cli(["recover", "--json", "--journal", path], f.env);
+      expect(recovered.exitCode).toBe(5);
+      const report = JSON.parse(recovered.stdout);
+      expect(report).toMatchObject({ complete: false, receipt: "committed" });
+      expect(report.candidates[0].status).toBe("unknown");
+    }
   },
   30_000,
 );

@@ -755,3 +755,129 @@ test.skipIf(process.platform === "win32")(
     expect(journalSync).toBeGreaterThan(synced.indexOf(config));
   },
 );
+
+// Final review blocker 1: the lock reference follows the journal's identity
+// and session, not its path spelling; an unreadable owner never certifies.
+test.skipIf(process.platform === "win32")(
+  "EIO at the commit sync is never certified through an alias of the same journal",
+  async () => {
+    const plan = await fixture();
+    const session = beginApplySession(plan, "js");
+    let calls = 0;
+    const fsyncSpy = spyOn(fs, "fsyncSync").mockImplementation(() => {
+      calls++;
+      // 1: outcomes, 2: receipt, 3: commit.
+      if (calls === 3) throw Object.assign(new Error("EIO: injected"), { code: "EIO" });
+    });
+    try {
+      expect(() => session.finish(deletedReport(plan))).toThrow("EIO");
+    } finally {
+      fsyncSpy.mockRestore();
+    }
+    session.close();
+    expect(journalLines(session.journalPath).at(-1)!.type).toBe("commit");
+    const config = process.env.SWEEP_CONFIG_DIR!;
+    const alias = join(roots[0]!, "alias");
+    symlinkSync(config, alias);
+    const viaAlias = join(alias, "journals", session.journalPath.split("/").at(-1)!);
+    for (const path of [session.journalPath, viaAlias]) {
+      const recovered = recoverApplyJournal(path);
+      expect(recovered).toMatchObject({ complete: false, receipt: "committed" });
+      expect(recovered.activeSession).toBeDefined();
+      expect(recovered.candidates[0]!.status).toBe("unknown");
+    }
+    // The owner's path spelling does not matter either: the session ID does.
+    const ownerPath = join(config, "apply.lock", "owner.json");
+    const owner = JSON.parse(readFileSync(ownerPath, "utf8"));
+    writeFileSync(ownerPath, JSON.stringify({ ...owner, journalPath: join(alias, "elsewhere") }));
+    expect(recoverApplyJournal(session.journalPath).complete).toBe(false);
+  },
+);
+
+test("an unreadable lock owner never yields a complete journal", async () => {
+  const plan = await fixture();
+  const config = process.env.SWEEP_CONFIG_DIR!;
+  const dir = join(config, "journals");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, "done.jsonl");
+  writeV2Journal(path, plan.targetDir, { sessionId: "done" });
+  expect(recoverApplyJournal(path).complete).toBe(true);
+  mkdirSync(join(config, "apply.lock"), { mode: 0o700 });
+  writeFileSync(join(config, "apply.lock", "owner.json"), "{not json", { mode: 0o600 });
+  const recovered = recoverApplyJournal(path);
+  expect(recovered).toMatchObject({
+    complete: false,
+    lockOwnerUnknown: true,
+    health: "incomplete",
+  });
+  expect(recovered.candidates[0]).toMatchObject({ status: "unknown", recordedStatus: "removed" });
+});
+
+test.skipIf(process.platform === "win32")(
+  "a long-path owner record the writer accepts is one the reader can read",
+  async () => {
+    const plan = await fixture();
+    // Two deep absolute paths push the owner record past the old 4 KiB read bound.
+    let config = roots[0]!;
+    while (config.length < 3880)
+      config = join(config, "c".repeat(Math.min(200, 3880 - config.length)));
+    process.env.SWEEP_CONFIG_DIR = config;
+    const session = beginApplySession(plan, "js");
+    try {
+      const ownerBytes = readFileSync(join(config, "apply.lock", "owner.json")).length;
+      expect(ownerBytes).toBeGreaterThan(4096);
+      const lock = readApplyLockStatus();
+      expect(lock.owner?.journalPath).toBe(session.journalPath);
+      expect(recoverApplyJournal(session.journalPath).activeSession).toBeDefined();
+    } finally {
+      session.close();
+    }
+  },
+);
+
+// Final review blocker 2: config-ancestry durability is sticky state. A failed
+// first attempt leaves the directory behind; a retry must still refuse until
+// the sync succeeds.
+test.skipIf(process.platform === "win32")(
+  "a persistent config-parent sync error refuses every apply until a sync succeeds",
+  async () => {
+    const plan = await fixture();
+    const config = join(roots[0]!, "fresh", "config");
+    process.env.SWEEP_CONFIG_DIR = config;
+    const parent = join(roots[0]!, "fresh");
+    const fdPaths = new Map<number, string>();
+    const realOpen = fs.openSync;
+    const realFsync = fs.fsyncSync;
+    let failParent = true;
+    const openSpy = spyOn(fs, "openSync").mockImplementation(((
+      ...args: Parameters<typeof fs.openSync>
+    ) => {
+      const fd = realOpen(...args);
+      fdPaths.set(fd, String(args[0]));
+      return fd;
+    }) as typeof fs.openSync);
+    const fsyncSpy = spyOn(fs, "fsyncSync").mockImplementation((fd: number) => {
+      if (failParent && fdPaths.get(fd) === parent)
+        throw Object.assign(new Error("EIO: injected"), { code: "EIO" });
+      realFsync(fd);
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(() => beginApplySession(plan, "js")).toThrow("EIO");
+        expect(existsSync(config)).toBe(true);
+        expect(existsSync(join(config, ".ancestry-durable"))).toBe(false);
+        expect(readApplyLockStatus().held).toBe(false);
+      }
+      expect(readFileSync(join(plan.candidates[0]!.path, "keep"), "utf8")).toBe("data");
+      failParent = false;
+      beginApplySession(plan, "js").close();
+      expect(existsSync(join(config, ".ancestry-durable"))).toBe(true);
+      // Established once: a later parent error no longer blocks.
+      failParent = true;
+      beginApplySession(plan, "js").close();
+    } finally {
+      openSpy.mockRestore();
+      fsyncSpy.mockRestore();
+    }
+  },
+);
