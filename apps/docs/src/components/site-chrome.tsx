@@ -1,10 +1,10 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Menu, Moon, Sun, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 export function SweepWordmark({ className = "" }: { className?: string }) {
   return (
-    <Link to="/" className={`site-wordmark ${className}`} aria-label="Sweep home">
+    <Link to="/" className={`site-wordmark ${className}`} aria-label="sweep home">
       <span className="site-wordmark-mark" aria-hidden="true" />
       <span>sweep</span>
     </Link>
@@ -61,6 +61,18 @@ function SiteThemeSwitch() {
 
 export function SiteHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const openDocsSearch = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        void navigate({ to: "/docs/$", params: { _splat: "users/getting-started" } });
+      }
+    };
+    document.addEventListener("keydown", openDocsSearch);
+    return () => document.removeEventListener("keydown", openDocsSearch);
+  }, [navigate]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -68,7 +80,7 @@ export function SiteHeader() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
     };
-    const desktop = matchMedia("(min-width: 761px)");
+    const desktop = matchMedia("(min-width: 901px)");
     desktop.addEventListener("change", close);
     document.addEventListener("keydown", onKeyDown);
     return () => {

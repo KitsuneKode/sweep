@@ -4,7 +4,7 @@ seoTitle: "Configure sweep patterns, ignores, and size limits"
 description: Use .sweeprc to choose matches, exclusions, depth and cleanup size limits.
 ---
 
-Sweep reads JSON from `.sweeprc`; no extension or YAML configuration is implied.
+sweep reads JSON from `.sweeprc`; no extension or YAML configuration is implied.
 
 `sweep init` looks before it writes. It scans the folder (read-only), shows the
 built-in artifacts it found and any opt-in names such as `dist`, `.venv` or
@@ -95,10 +95,10 @@ and inspect the resulting paths before cleanup.
 
 In the UI, `p` opens the catalog. Names focus a pattern; its checkbox toggles it.
 Choose **Details** to read a long pattern, **Add** to enter one, or **Save** (`w`)
-to save your edits to `.sweeprc`. If the file exists, Sweep asks you to review
+to save your edits to `.sweeprc`. If the file exists, sweep asks you to review
 the pattern changes before saving. `W` opens the same review. Other settings,
 such as ignores, scan depth and byte limits, are kept. A new nested config also
 keeps settings inherited from its nearest ancestor project config, which remains
 unchanged. If another editor changes
-the file after review, Sweep refuses the save; review it again. This check does
+the file after review, sweep refuses the save; review it again. This check does
 not lock the file against an editor racing the final replacement.

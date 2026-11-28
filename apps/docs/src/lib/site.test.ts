@@ -1,3 +1,4 @@
+import cliPackage from "../../../cli/package.json" with { type: "json" };
 import { describe, expect, test } from "bun:test";
 import { docJsonLd, homeJsonLd, jsonLdText, pageHead, parseSiteUrl, robots, sitemap } from "./site";
 import { docHref } from "./links";
@@ -47,11 +48,11 @@ describe("public documentation boundaries", () => {
     expect(live.meta).toContainEqual({ name: "twitter:card", content: "summary_large_image" });
     expect(live.meta).toContainEqual({ property: "og:type", content: "article" });
     expect(live.meta).toContainEqual({ property: "og:locale", content: "en_US" });
-    expect(live.meta).toContainEqual({ name: "twitter:title", content: "Safety | Sweep" });
+    expect(live.meta).toContainEqual({ name: "twitter:title", content: "Safety | sweep" });
     expect(live.meta).toContainEqual({ name: "twitter:description", content: "Review" });
     expect(live.meta).toContainEqual({
       name: "twitter:image:alt",
-      content: "Sweep storage card: 4.2 GiB of reclaimable build output split by rebuild cost.",
+      content: "sweep storage card: 4.2 GiB of reclaimable build output split by rebuild cost.",
     });
     expect(live.scripts).toHaveLength(1);
   });
@@ -66,7 +67,7 @@ describe("public documentation boundaries", () => {
     expect(web!["@type"]).toBe("WebSite");
     expect(app!.image).toBe(`${site}/og.png`);
     expect(app!["@type"]).toEqual(["SoftwareApplication", "SoftwareSourceCode"]);
-    expect(app!.softwareVersion).toBe("0.5.3");
+    expect(app!.softwareVersion).toBe(cliPackage.version);
     const [, crumbs] = docJsonLd("Safety", "Review", [
       { name: "Docs", path: "/docs" },
       { name: "Safety", path: "/docs/users/safety" },

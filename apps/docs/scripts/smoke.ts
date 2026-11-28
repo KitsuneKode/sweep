@@ -41,7 +41,7 @@ for (const path of pagePaths) {
   );
   assert.match(
     html,
-    /<title>[^<]*\bSweep\b[^<]*<\/title>/,
+    /<title>[^<]*\bsweep\b[^<]*<\/title>/,
     `${path}: branded page title is missing`,
   );
   assert(!/href="[^"#]*\.md(?:[#?"])/.test(html), `${path}: raw Markdown link was not mapped`);

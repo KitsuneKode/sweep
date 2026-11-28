@@ -78,19 +78,19 @@ an existing queue.
 
 ### Full view movement and queue keys
 
-| Key                | Action                                            |
-| ------------------ | ------------------------------------------------- |
-| Up / Down, `j`/`k` | Move the artifact cursor                          |
-| `g` / `G`          | First or last row                                 |
-| Ctrl+U / Ctrl+D    | Page up or down                                   |
-| `h` / `l`          | Fold or open a group                              |
-| `w` / `e`          | Collapse or expand all groups                     |
-| Space              | Queue or unqueue the focused artifact             |
-| `v`                | Start a visual range; Space queues the range      |
-| `a` / `s`          | Queue all removable / safe artifacts              |
-| `u` / `U`          | Clear the entire queue / only visible queued rows |
-| `x` or `d`         | Review removal of only the focused artifact       |
-| `c` or Ctrl+Enter  | Review the whole queue                            |
+| Key                                | Action                                            |
+| ---------------------------------- | ------------------------------------------------- |
+| Up / Down, `j`/`k`                 | Move the artifact cursor                          |
+| Home / End, `g` / `G`              | First or last row                                 |
+| PageUp / PageDown, Ctrl+U / Ctrl+D | Page up or down                                   |
+| Left / Right, `h` / `l`            | Fold or open a group                              |
+| `w` / `e`                          | Collapse or expand all groups                     |
+| Space                              | Queue or unqueue the focused artifact             |
+| `v`                                | Start a visual range; Space queues the range      |
+| `a` / `s`                          | Queue all removable / safe artifacts              |
+| `u` / `U`                          | Clear the entire queue / only visible queued rows |
+| `x` or `d`                         | Review removal of only the focused artifact       |
+| `c` or Ctrl+Enter                  | Review the whole queue                            |
 
 Single-artifact removal is explicit. The dialog says how many other artifacts
 remain queued, and the result says how many remain afterward. Enter in a review

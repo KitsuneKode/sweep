@@ -1,16 +1,16 @@
 ---
 title: Safety, trash and interruption
 seoTitle: "sweep safety model, protected files, and trash recovery"
-description: Understand what Sweep checks and where recovery has limits.
+description: Understand what sweep checks and where recovery has limits.
 ---
 
-Sweep treats a match as a candidate for review. Generated names are useful hints,
+sweep treats a match as a candidate for review. Generated names are useful hints,
 not proof that every file inside them is disposable. Verify custom names, stop
 active builds and keep backups of work you cannot recreate.
 
 ## Checks before cleanup
 
-Sweep protects filesystem roots and VCS internals, validates candidate paths and
+sweep protects filesystem roots and VCS internals, validates candidate paths and
 entry types, rejects blocked selections, deduplicates overlapping candidates and
 refreshes sizes at apply. Normal size ceilings require complete refreshed sizing.
 Changing a plan's numbers cannot authorize unchecked path traversal.
@@ -45,13 +45,13 @@ to bypass a refusal.
 
 ## What is never removed
 
-Some things are not Sweep's to remove, whatever a pattern or flag says. They
+Some things are not sweep's to remove, whatever a pattern or flag says. They
 appear in a scan as **blocked** and cannot be selected:
 
-- **Files tracked by a discoverable git repository.** Sweep protects files
+- **Files tracked by a discoverable git repository.** sweep protects files
   tracked by any repository whose `.git` is at or above the candidate path
   (including committed symlinks named like an artifact) and detects repositories
-  inside a candidate. When `git` is available, Sweep verifies each enclosing
+  inside a candidate. When `git` is available, sweep verifies each enclosing
   repository's root with `git rev-parse --show-toplevel` and lists tracked paths
   once via a sanitized `git ls-files -z --cached --full-name` invocation
   (`core.fsmonitor` disabled and inherited `GIT_*` overrides cleared), matching
@@ -59,7 +59,7 @@ appear in a scan as **blocked** and cannot be selected:
   `core.precomposeunicode` (or macOS NFC/NFD) folding rules. A valid repository
   with a deleted index matches `git`, while any toplevel mismatch, error, or
   timeout marks those items `dangerous` (`tracked-status-unknown`). When `git`
-  is unavailable, Sweep uses the native index reader only if the repository
+  is unavailable, sweep uses the native index reader only if the repository
   validates (gitdir, regular config + `extensions.objectFormat`, regular `HEAD`,
   and verified index checksum for that hash format) with a non-empty index; any
   validation failure, empty native result, or missing check marks items
@@ -80,7 +80,7 @@ appear in a scan as **blocked** and cannot be selected:
   A repository's own `.sweeprc` can add patterns, but it cannot make these
   removable.
 - **Version-control internals** (`.git`, `.hg`, `.jj`, ...) and protected roots.
-  Sweep refuses to scan filesystem roots, your home folder directly, and
+  sweep refuses to scan filesystem roots, your home folder directly, and
   operating-system trees: anything under `/etc`, `/sys`, `/proc`, `/dev`
   (except `/dev/shm`), `/boot`, `/bin`, `/sbin`, `/lib`, `/lib64` (plus
   `/private/etc` on macOS) or `C:\Windows` (on any Windows drive, including
@@ -114,10 +114,12 @@ when it contains `Contents/Info.plist`; outside macOS, or without
 ordinary project folder.
 
 Candidates inside cloud-synced folders (`~/Dropbox`, `~/OneDrive`,
-`~/OneDrive - <Org>`, `~/Google Drive`, `~/My Drive`, and macOS
-`~/Library/CloudStorage/*`) keep their normal tier and selection and carry a
-non-blocking `cloud-sync` notice in scan output, because removing build output
-inside a synced folder can trigger a large sync.
+`~/OneDrive - <Org>`, `~/Google Drive`, and `~/My Drive`) keep their normal
+tier and selection and carry a non-blocking `cloud-sync` notice in scan output,
+because removing build output inside a synced folder can trigger a large sync.
+On macOS, `~/Library/CloudStorage/*` is different: it remains **dangerous**
+through the `~/Library` tool-home rule, is never pre-selected, and also records
+the `cloud-sync` notice.
 
 To clean a project that legitimately lives under a tool home, either select that
 entry explicitly in `sweep ui` (a single explicit selection) or pass
@@ -144,7 +146,7 @@ verified the recovered project and no longer need those contents.
 
 ## Symbolic links
 
-When the selected artifact is a symbolic link, Sweep removes or moves the link
+When the selected artifact is a symbolic link, sweep removes or moves the link
 itself. It does not traverse or remove the linked directory. A tiny `node_modules`
 or `target` row may therefore represent a link to a much larger directory.
 Inspect the entry type before confirming; the displayed bytes describe the link,
@@ -157,7 +159,7 @@ before retrying.
 
 ## Ctrl-C during apply
 
-Sweep requests cooperative cancellation: stop admitting new candidates, allow
+sweep requests cooperative cancellation: stop admitting new candidates, allow
 the current operation to settle and report outcomes. Cancellation does not roll
 back deletions. Reports distinguish deleted, failed, covered by a parent deletion,
 and unattempted selections. Keep the final report before retrying.
@@ -179,7 +181,7 @@ Displayed bytes distinguish **apparent size** (`estimatedBytes`) from
 across the scan). Package managers such as pnpm and Bun hardlink files from a
 global content-addressable store into each `node_modules` directory; deleting
 those `node_modules` directories removes only their directory links while the
-global store still holds the underlying inodes. Sweep deduplicates multi-link
+global store still holds the underlying inodes. sweep deduplicates multi-link
 inodes by `(dev, ino)` using bounded memory tracking (matching across the JS
 and Rust engines) and excludes hardlinks whose link count exceeds links found
 inside the scanned candidates. When shared hardlinks reduce what removal can
@@ -188,7 +190,7 @@ alongside the apparent size so reclaimed space is not overstated.
 
 When bounded hardlink tracking hits its identity or memory cap (for example
 under `--resource-profile low-memory` on very large hardlink stores) or a
-candidate containing shared hardlinks cannot be fully sized, Sweep marks the
+candidate containing shared hardlinks cannot be fully sized, sweep marks the
 plan and status summary with `uniqueBytesPartial: true` and human/TUI surfaces
 fall back to the apparent total with a `shared hardlinks not fully counted`
 qualifier instead of displaying a silently understated freed figure.
@@ -196,7 +198,7 @@ qualifier instead of displaying a silently understated freed figure.
 Copy-on-write **reflinks / clones** (such as APFS clones on macOS or Btrfs/XFS
 reflinks on Linux) cannot be detected cheaply from file metadata (`lstat`
 reports `nlink = 1` and distinct inodes even when extents are shared on disk),
-so Sweep cannot discount reflinked files before deletion. Sparse files,
+so sweep cannot discount reflinked files before deletion. Sparse files,
 reflinks, filesystem compression, snapshots, and concurrent changes can still
 make physical storage reclaimed differ substantially. History reports estimated
 removed or moved bytes, not a measured before/after free-space guarantee.
@@ -222,7 +224,7 @@ command automatically unlocks a crashed session.
 Pause builds, package installs and sync tools inside artifacts being removed.
 Candidate and ancestor identities are rechecked; interior contents are not a
 frozen snapshot. Newly created files may be removed by the active directory walk.
-The per-config lock serializes Sweep CLI sessions sharing that config directory;
+The per-config lock serializes sweep CLI sessions sharing that config directory;
 other users, config directories, native-only invocations and external tools do
 not participate. Advisory locks cannot stop arbitrary filesystem writers.
 
@@ -232,15 +234,15 @@ transaction against a hostile writer. Do not use shared writable trash roots.
 
 ## Local data and privacy
 
-Sweep scans only the local target you choose. A saved plan, report or screenshot
+sweep scans only the local target you choose. A saved plan, report or screenshot
 can contain absolute paths, project names, artifact names and timestamps.
-Cleanup history is stored in the Sweep config directory and records operation
+Cleanup history is stored in the sweep config directory and records operation
 outcomes. Treat those files as operational data, not as shareable cleanup
 recipes.
 
 Before posting JSON or a screenshot, replace usernames and sensitive project
 paths. Prefer a small synthetic reproducer to a copy of private project data.
-Include the Sweep version, OS and architecture, runtime version, selected
+Include the sweep version, OS and architecture, runtime version, selected
 engine, exact error text and the smallest directory shape that reproduces the
 problem.
 

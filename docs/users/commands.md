@@ -116,14 +116,14 @@ optimization, and a failed cache drop does not prove cold-storage behavior.
 
 ## Exit status
 
-| Code | Meaning                                                 |
-| ---- | ------------------------------------------------------- |
-| 0    | Successful command                                      |
-| 1    | Aborted operation                                       |
-| 2    | Guardrail rejection, including scan resource exhaustion |
-| 3    | Invalid configuration or plan                           |
-| 4    | Other failure                                           |
-| 5    | Warning result                                          |
+| Code | Meaning                                                                        |
+| ---- | ------------------------------------------------------------------------------ |
+| 0    | Successful command                                                             |
+| 1    | Aborted operation                                                              |
+| 2    | Guardrail refusal or invalid CLI arguments, including scan resource exhaustion |
+| 3    | Invalid configuration or plan                                                  |
+| 4    | Other failure                                                                  |
+| 5    | Warning result                                                                 |
 
 For apply, also inspect the report: interruption can produce a mixture of deleted,
 failed, covered and unattempted candidates. Never interpret partial output or an

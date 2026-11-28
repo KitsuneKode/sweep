@@ -27,6 +27,13 @@ export const Route = createRootRoute({
         type: "font/woff2",
         crossOrigin: "anonymous",
       },
+      {
+        rel: "preload",
+        href: "/fonts/GeistMono-Variable.woff2",
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous",
+      },
       { rel: "alternate", type: "text/plain", href: "/llms.txt", title: "llms.txt" },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
@@ -36,6 +43,18 @@ export const Route = createRootRoute({
   notFoundComponent: NotFound,
   errorComponent: LoadError,
 });
+function SkipLink() {
+  const docsPage = useRouterState({
+    select: (state) => state.location.pathname.startsWith("/docs"),
+  });
+  if (docsPage) return null;
+  return (
+    <a href="#main-content" className="sr-only focus:not-sr-only">
+      Skip to content
+    </a>
+  );
+}
+
 function Root() {
   return (
     <html lang="en" suppressHydrationWarning>
@@ -49,9 +68,7 @@ function Root() {
         <HeadContent />
       </head>
       <body className="flex min-h-screen flex-col">
-        <a href="#main-content" className="sr-only focus:not-sr-only">
-          Skip to content
-        </a>
+        <SkipLink />
         <Outlet />
         <Insights />
         <Scripts />

@@ -481,7 +481,7 @@ html.transitioning *::after {
     }
   }
   .nf-term-line {
-    animation: nf-in 280ms calc(500ms + var(--i) * 260ms) cubic-bezier(0.23, 1, 0.32, 1) both;
+    animation: nf-in 180ms calc(40ms + var(--i) * 60ms) cubic-bezier(0.23, 1, 0.32, 1) both;
   }
   .nf-folder-front {
     transition: transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -624,6 +624,9 @@ body {
   text-decoration: none;
   white-space: nowrap;
 }
+.site-header .site-install-link {
+  color: var(--signal-ink);
+}
 .site-install-link:hover {
   filter: brightness(1.05);
 }
@@ -700,7 +703,7 @@ body {
 .site-footer-bottom a:hover {
   color: var(--text);
 }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .site-header-inner {
     flex-wrap: nowrap;
     gap: 0.5rem;
@@ -800,4 +803,17 @@ body {
   .site-theme-icon {
     transition: none;
   }
+}
+
+/* Keep long preformatted commands clear of Fumadocs' floating copy control. */
+.shiki pre {
+  padding-inline-end: 3rem;
+  line-height: 1.6;
+}
+.dark .shiki span[style*="#6A737D"],
+.dark .shiki span[style*="#6a737d"] {
+  color: #8b949e !important;
+}
+.integration-card code {
+  white-space: nowrap;
 }

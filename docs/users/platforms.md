@@ -6,15 +6,15 @@ description: Choose an engine and understand runtime, memory and filesystem limi
 
 ## Distribution targets
 
-| Target              | Minimum ABI / libc                                  | Standalone asset (`sweep-*`)         | Native npm engine package (`@kitsunekode/*`) |
-| ------------------- | --------------------------------------------------- | ------------------------------------ | -------------------------------------------- |
-| Linux glibc x64     | glibc 2.17+                                         | `sweep-linux-x64`                    | `sweep-engine-linux-64`                      |
-| Linux glibc ARM64   | glibc 2.17+                                         | `sweep-linux-arm64`                  | `sweep-engine-linux-arm64`                   |
-| Linux musl x64      | musl (static engine; dynamic standalone, `v0.5.4+`) | `sweep-linux-x64-musl` (`v0.5.4+`)   | `sweep-engine-linux-64-musl` (`v0.5.4+`)     |
-| Linux musl ARM64    | musl (static engine; dynamic standalone, `v0.5.4+`) | `sweep-linux-arm64-musl` (`v0.5.4+`) | `sweep-engine-linux-arm64-musl` (`v0.5.4+`)  |
-| macOS Intel         | macOS x64                                           | `sweep-darwin-x64`                   | `sweep-engine-darwin-64`                     |
-| macOS Apple Silicon | macOS arm64                                         | `sweep-darwin-arm64`                 | `sweep-engine-darwin-arm64`                  |
-| Windows x64         | Windows 10/11 x64 (unsigned binary)                 | `sweep-win-x64.exe`                  | `sweep-engine-windows-64`                    |
+| Target              | Minimum ABI / libc                       | Standalone asset (`sweep-*`) | Native npm engine package (`@kitsunekode/*`) |
+| ------------------- | ---------------------------------------- | ---------------------------- | -------------------------------------------- |
+| Linux glibc x64     | glibc 2.17+                              | `sweep-linux-x64`            | `sweep-engine-linux-64`                      |
+| Linux glibc ARM64   | glibc 2.17+                              | `sweep-linux-arm64`          | `sweep-engine-linux-arm64`                   |
+| Linux musl x64      | musl (static engine; dynamic standalone) | `sweep-linux-x64-musl`       | `sweep-engine-linux-64-musl`                 |
+| Linux musl ARM64    | musl (static engine; dynamic standalone) | `sweep-linux-arm64-musl`     | `sweep-engine-linux-arm64-musl`              |
+| macOS Intel         | macOS x64                                | `sweep-darwin-x64`           | `sweep-engine-darwin-64`                     |
+| macOS Apple Silicon | macOS arm64                              | `sweep-darwin-arm64`         | `sweep-engine-darwin-arm64`                  |
+| Windows x64         | Windows 10/11 x64 (unsigned binary)      | `sweep-win-x64.exe`          | `sweep-engine-windows-64`                    |
 
 ### Linux ABI floor and musl support
 
@@ -28,7 +28,7 @@ standalone binary, embedded engine, and embedded OpenTUI shared object (failing
 on `GLIBC_ABI_DT_RELR`, `GLIBC_PRIVATE`, or any version above `GLIBC_2.17`) and
 smoke-running the artifacts inside `debian:11-slim`.
 
-Linux musl assets ship starting with the next release (`v0.5.4+`). Musl native
+Linux musl assets use statically linked native engines. Musl native
 engine binaries (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`)
 are statically linked with zero `DT_NEEDED` or glibc dependencies, so they run
 on bare Alpine containers. Musl standalone binaries (`sweep-linux-*-musl`) are
@@ -47,14 +47,14 @@ can override it).
 
 Windows x64 standalone binaries are unsigned, so browser or Scoop downloads may
 show a Windows SmartScreen prompt. Scoop (`kitsunekode/scoop-bucket`) becomes
-available starting with `v0.5.4+`. Windows ARM64 is not currently a shipped
+available starting with . Windows ARM64 is not currently a shipped
 target. Refer to the specific release assets rather than assuming an unsupported
 binary will work. Interactive physical-terminal qualification on macOS and
 Windows remains separate from headless CI checks.
 
 Choose the npm CLI plus its optional precompiled engine when you already have
 Node/Bun. Choose `sweep-TARGET` (or Homebrew / `install.sh` / `install.ps1` /
-Scoop from `v0.5.4+`) for the self-contained application. The smaller
+Scoop from ) for the self-contained application. The smaller
 `sweep-engine-TARGET` download is only the machine-protocol backend; it does not
 include interactive commands or the TUI. Both binary families ship raw
 executables, verified `.gz` archives, and `.sha256` sidecars.
@@ -111,7 +111,7 @@ Discovery and sizing can each admit 128 MiB of logical charges, with a combined
 256 MiB allowance. `--resource-profile low-memory` reduces those pools to 8 MiB
 each (16 MiB combined), with 5,000 candidates and smaller queue/identity bounds.
 These are accounting limits, not an RSS cap. Runtime heaps, terminal
-state, native libraries, buffers and thread stacks add memory. Sweep cannot
+state, native libraries, buffers and thread stacks add memory. sweep cannot
 promise immunity from OOM on an already constrained device.
 
 Worker admission follows the runtime's available CPU allowance. Rust shares at

@@ -66,7 +66,7 @@ export const DEMO_ROWS: DemoRow[] = [
     path: "api/.git/modules/target",
     bytes: 3 * MB,
     tier: "blocked",
-    reason: "Inside a Git directory. Sweep never removes it.",
+    reason: "Inside a Git directory. sweep never removes it.",
   },
 ];
 
@@ -94,16 +94,16 @@ export const LANDING_SCAN_FIXTURE = (() => {
   const artifacts: FixtureArtifact[] = [
     { path: "engine/target", kind: "target", bytes: 2469606195, cost: "build" },
     { path: "web/node_modules", kind: "node_modules", bytes: 948643840, cost: "install" },
-    { path: "web/.next", kind: ".next", bytes: 668729344, cost: "cache" },
+    { path: "web/.vite", kind: ".vite", bytes: 668729344, cost: "cache" },
     { path: "api/node_modules", kind: "node_modules", bytes: 432013312, cost: "install" },
     { path: "web/.turbo", kind: ".turbo", bytes: 42991616, cost: "cache" },
   ];
   const totalBytes = artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0);
   const costMeta: [RebuildCost, string, string][] = [
-    ["cache", "Comes back on its own", "#55d7be"],
-    ["install", "Reinstalls from lockfile", "#ad9efd"],
-    ["build", "Rebuilds next compile", "#fb984a"],
-    ["custom", "Check first", "#ea85d3"],
+    ["cache", "cache · comes back on its own", "#55d7be"],
+    ["install", "install · reinstalls from lockfile", "#ad9efd"],
+    ["build", "build · rebuilds next compile", "#fb984a"],
+    ["custom", "custom · check first", "#ea85d3"],
   ];
   const segments = costMeta.map(([cost, label, color]) => ({
     cost,
@@ -243,8 +243,9 @@ export const KEY_GROUPS: { group: string; rows: [string, string][] }[] = [
     group: "Move",
     rows: [
       ["Move the cursor", "↑ ↓ or j k"],
-      ["First or last item", "g G"],
-      ["Page up or down", "Ctrl-U Ctrl-D"],
+      ["First or last item", "Home End or g G"],
+      ["Page up or down", "PageUp PageDown or Ctrl-U Ctrl-D"],
+      ["Fold or open a group", "← → or h l"],
       ["Filter artifacts", "/"],
       ["Search actions and settings", "Ctrl+K or F2"],
     ],

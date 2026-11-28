@@ -43,7 +43,7 @@ sweep scan . --json-stream
 
 Each stdout line is one JSON event. Human errors are written separately.
 The scan starts with `scan_started`, then emits `scan_progress`, `candidate_found`
-and `candidate_updated`. Before `scan_completed`, Sweep emits final
+and `candidate_updated`. Before `scan_completed`, sweep emits final
 `candidate_updated` events carrying post-enrichment risk tiers and metadata
 (git-tracked blocking, tool-home and marker checks, workspace stubs, project
 activity, and linked worktree state) so the final candidate state matches
@@ -60,15 +60,15 @@ A consumer should:
 
 Event prefixes are useful feedback, not authorization to delete. Do not run
 cleanup as each `candidate_found` arrives. Bound your own buffers and frame sizes;
-Sweep's internal protocol limits do not automatically protect another consumer.
-When piping through shell tools, ensure your script checks Sweep's exit status,
+sweep's internal protocol limits do not automatically protect another consumer.
+When piping through shell tools, ensure your script checks sweep's exit status,
 not only the last process in the pipeline.
 
-Sweep pauses streaming producers when stdout reaches its high-water mark. The
+sweep pauses streaming producers when stdout reaches its high-water mark. The
 Rust pipe also pauses, allowing native workers to slow through their bounded
 channel. A consumer that stops draining for 30 seconds causes an explicit failure;
 a closed pipe or an oversized queued payload also fails. Check both the final
-completion event and Sweep's exit status before trusting a stream.
+completion event and sweep's exit status before trusting a stream.
 Final delivery waits for preceding writes to finish; `drain` only resumes a
 producer. A broken or stalled structured-output pipe is a failure, not success.
 
@@ -137,7 +137,7 @@ JSON Schemas. Register the shared schema by its `$id` before resolving the other
 schemas' references. These are the schemas embedded in the installed CLI, so an
 integration can validate against the version it is actually running.
 
-Within protocol version 1, new fields added by newer Sweep releases (such as
+Within protocol version 1, new fields added by newer sweep releases (such as
 `worktreeOf`, `worktreeState`, `uniqueBytes`, `uniqueTotalBytes`, and
 `uniqueBytesPartial`) are optional when reading older plans, so newer CLIs
 accept plans created by older v1 releases. Because the v1 schemas enforce
@@ -160,8 +160,8 @@ include a remediation `hint`.
 | `invalid_arguments`        |    2 | no        | Usage error. Fix the command line; do not retry unchanged.                    |
 | `apply_outcome_unknown`    |    4 | no        | No trusted final report established the result. Inspect disk before retrying. |
 | `size_limit_exceeded`      |    1 | no        | The selection crossed the configured byte ceiling before removal.             |
-| `current_size_unavailable` |    1 | no        | Sweep could not establish the current size needed for the ceiling check.      |
-| `apply_busy`               |    1 | yes       | Another Sweep apply holds the cooperative lock. Wait for it to finish.        |
+| `current_size_unavailable` |    1 | no        | sweep could not establish the current size needed for the ceiling check.      |
+| `apply_busy`               |    1 | yes       | Another sweep apply holds the cooperative lock. Wait for it to finish.        |
 | `resource_limit_exceeded`  |    1 | no        | The scan or apply reached an explicit resource budget. Narrow the target.     |
 | `engine_unavailable`       |    1 | no        | The selected engine cannot start or lacks required apply capabilities.        |
 | `git_tracked`              |    1 | no        | A queued path is or contains a git-tracked file or committed symlink.         |
@@ -199,7 +199,7 @@ reviewed plan. Recovery never retries or releases a lock. A running PID in a
 recovery observation is advisory; PID reuse and detached children prevent safe
 automatic stale-lock removal.
 
-Run under the project owner's normal account. Sweep does not request elevated
+Run under the project owner's normal account. sweep does not request elevated
 privileges. Do not give an agent unrestricted root access to bypass permission,
 mount or protected-root refusals. Pause builds and synchronization jobs inside
 selected artifacts: their interior files can change between scan and removal.

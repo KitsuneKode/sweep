@@ -1,16 +1,15 @@
 ---
 title: Getting started
 seoTitle: "Install sweep and review your first cleanup"
-description: Install Sweep and complete your first read-only review.
+description: Install sweep and complete your first read-only review.
 ---
 
 ## Install
 
 ### Standalone binary (no Node or Bun required)
 
-macOS and Linux (glibc 2.17+; Linux musl/Alpine downloads ship starting in
-`v0.5.4+`, where minimal Alpine images need `apk add libstdc++ libgcc` before
-`install.sh` because the musl standalone is dynamically linked):
+macOS and Linux (glibc 2.17+; minimal Alpine images need `apk add libstdc++
+libgcc` before `install.sh` because the musl standalone is dynamically linked):
 
 ```sh
 brew install kitsunekode/tap/sweep
@@ -31,11 +30,10 @@ Invoke-WebRequest -Uri https://raw.githubusercontent.com/KitsuneKode/sweep/main/
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-[Scoop](https://scoop.sh) support (`https://github.com/KitsuneKode/scoop-bucket`)
-will be available starting in `v0.5.4+`:
+[Scoop](https://scoop.sh) support uses the `https://github.com/KitsuneKode/scoop-bucket`
+bucket:
 
 ```powershell
-# Available from v0.5.4+:
 scoop bucket add kitsunekode https://github.com/KitsuneKode/scoop-bucket
 scoop install sweep
 ```
@@ -129,7 +127,7 @@ Choose a small project and close active build processes. Run:
 sweep clean . --trash
 ```
 
-Sweep asks for confirmation and moves selected items into a `.sweep-trash-*`
+sweep asks for confirmation and moves selected items into a `.sweep-trash-*`
 directory under the target. This uses local disk space; it is not the operating
 system recycle bin. Read [Safety and trash](safety.md) before relying on recovery.
 
