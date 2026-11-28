@@ -504,7 +504,8 @@ body:has(.sw) {
 /* Phase strip: four cells across the frame, the current one lit. */
 .sw-phases {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  /* 4, then 2 by 2, then 1: never three steps with one left over. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
   margin-inline: var(--pad);
 }
@@ -2107,6 +2108,16 @@ body:has(.sw) {
 }
 
 /* ── Narrow screens ─────────────────────────────────────────────────── */
+@media (max-width: 1023px) {
+  .sw-phases {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .sw-phases {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 760px) {
   .sw-top-nav {
     display: none;
