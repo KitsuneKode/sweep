@@ -33,8 +33,23 @@ import { compileGlobMatchers } from "./glob-match.js";
 import { isReparsePointOrSymlink } from "./guardrails.js";
 import { identityFromStat, readFilesystemIdentity } from "./filesystem-identity.js";
 
+export interface ScanDiscoveredEntry {
+  path: string;
+  name: string;
+  isSymlink: boolean;
+  entryType: "file" | "directory" | "symlink" | "other";
+}
+
 export interface ScanHooks {
   onStarted?: (targetIdentity: FilesystemIdentity | undefined) => void;
+  /** Fired for every discovered entry when a read-only aggregate walk needs it. */
+  onDiscovered?: (entry: ScanDiscoveredEntry) => void | Promise<void>;
+  /** Return false to keep a real directory out of traversal (read-only aggregate walks only). */
+  shouldDescend?: (path: string, name: string) => boolean | Promise<boolean>;
+  /** Fired when a directory cannot be read or is already accounted for through another alias. */
+  onDirectorySkipped?: (path: string, error?: unknown) => void;
+  /** Include VCS metadata directories in traversal. Default false preserves cleanup safety. */
+  includeMetadataDirs?: boolean;
   /** Fired as soon as a matching entry is discovered (bytes may be 0 until sized). */
   onEntry?: (entry: ScanEntry) => void;
   /** Fired after size estimation completes for an entry. */
@@ -180,12 +195,18 @@ export class HardlinkTracker {
     this.singleLinkBytes = Math.min(Number.MAX_SAFE_INTEGER, this.singleLinkBytes + size);
   }
 
-  recordMultiLink(dev: bigint, ino: bigint, size: number, nlink: bigint, count = 1n): void {
-    if (size <= 0 || count <= 0n) return;
+  recordMultiLink(
+    dev: bigint,
+    ino: bigint,
+    size: number,
+    nlink: bigint,
+    count = 1n,
+  ): "new" | "duplicate" | "uncounted" {
+    if (size <= 0 || count <= 0n) return "uncounted";
     this.hasMultiLink = true;
     if (ino === 0n) {
       this.capped = true;
-      return;
+      return "uncounted";
     }
     const inoKey: number | bigint = ino <= MAX_SAFE_BIGINT ? Number(ino) : ino;
     const seenDelta = count > MAX_SAFE_BIGINT ? Number.MAX_SAFE_INTEGER : Number(count);
@@ -196,14 +217,14 @@ export class HardlinkTracker {
         Number.MAX_SAFE_INTEGER,
         this.seens[existingSlot]! + seenDelta,
       );
-      return;
+      return "duplicate";
     }
     if (
       this.sizes.length >= this.cap ||
       (this.budget !== undefined && !this.budget.hardlinkIdentity())
     ) {
       this.capped = true;
-      return;
+      return "uncounted";
     }
     if (!deviceMap) {
       deviceMap = new Map<number | bigint, number>();
@@ -214,6 +235,7 @@ export class HardlinkTracker {
     this.sizes.push(size);
     this.nlinks.push(nlink > MAX_SAFE_BIGINT ? Number.MAX_SAFE_INTEGER : Number(nlink));
     this.seens.push(seenDelta);
+    return "new";
   }
 
   markCapped(): void {
@@ -678,8 +700,9 @@ export async function scan(
       if (sizedCount - sizedProgressAt >= 16) emitProgress(undefined, true);
     },
   };
-  const skipDir = () => {
+  const skipDir = (path?: string, error?: unknown) => {
     skippedDirs++;
+    if (path !== undefined) hooks.onDirectorySkipped?.(path, error);
     // A forced emit per skip used to write one --json-stream line per
     // unreadable dir - a skip flood buffered unboundedly at a slow consumer.
     // The regular cadence (plus the forced tail emit) still carries the count.
@@ -748,7 +771,7 @@ export async function scan(
       // An unreadable scan root must not silently produce an empty result -
       // that reads as "nothing to clean" when the truth is "couldn't look".
       if (depth === 0 || isFatalScanError(error)) throw error;
-      skipDir();
+      skipDir(dir, error);
       return;
     }
 
@@ -824,8 +847,10 @@ export async function scan(
       let isLink = item.isSymbolicLink();
       let rawIsDir = item.isDirectory();
       const typeKnown = isLink || rawIsDir || item.isFile();
-      if (!mightMatch) {
-        if (!childrenAllowed || skipDirName(item.name) || (typeKnown && !rawIsDir)) {
+      const observing = hooks.onDiscovered !== undefined;
+      const skipMetadata = skipDirName(item.name) && hooks.includeMetadataDirs !== true;
+      if (!mightMatch && !observing) {
+        if (!childrenAllowed || skipMetadata || (typeKnown && !rawIsDir)) {
           continue;
         }
       }
@@ -854,6 +879,15 @@ export async function scan(
         }
       }
 
+      if (observing) {
+        await hooks.onDiscovered?.({
+          path: fullPath,
+          name: item.name,
+          isSymlink: isLink,
+          entryType: isLink ? "symlink" : rawIsDir ? "directory" : item.isFile() ? "file" : "other",
+        });
+      }
+
       if (mightMatch) {
         const { modifiedMs, identity } = await discoveryMetadata(fullPath);
         const entry: ScanEntry = {
@@ -873,19 +907,21 @@ export async function scan(
         continue;
       }
 
-      if (childrenAllowed && rawIsDir && !isLink && !skipDirName(item.name)) {
+      if (childrenAllowed && rawIsDir && !isLink && !skipMetadata) {
+        const allowed = hooks.shouldDescend ? await hooks.shouldDescend(fullPath, item.name) : true;
+        if (!allowed) continue;
         // Already visited (bind mount / inode alias), or gone - either way
         // there is nothing to safely read under this path.
         if (await markDir(fullPath)) {
           pushDir({ dir: fullPath, depth: childDepth });
         } else {
-          skipDir();
+          skipDir(fullPath);
         }
       }
     }
     // A dir whose listing died partway is an incomplete read - count it as
     // skipped so the summary never reports "everything looked at" (F6).
-    if (midReadError) skipDir();
+    if (midReadError) skipDir(dir);
   }
 
   // One shared work queue with a hard cap on in-flight directory reads - the
