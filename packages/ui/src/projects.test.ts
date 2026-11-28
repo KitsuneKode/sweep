@@ -213,14 +213,29 @@ describe("unknown project activity (D4)", () => {
       modifiedMs: NOW - 120 * DAY,
       reasons: ["default-pattern"],
     } as ScanCandidate;
+    const unprovableMerged = {
+      ...candidate(1, 2048),
+      id: "unprovable-merged",
+      projectRoot: "/work/app/.worktrees/unknown-merged",
+      worktreeOf: "/work/app",
+      worktreeState: "merged" as const,
+      modifiedMs: NOW - 120 * DAY,
+      reasons: ["default-pattern"],
+    } as ScanCandidate;
 
     expect(lastActiveMs(unprovable)).toBeUndefined();
-    const [project] = buildProjects([unprovable], new Set(), "/work", NOW);
-    expect(project?.section).toBe("unknown");
-    expect(project?.activeMs).toBeUndefined();
-    expect(idleSafeCandidates({ candidates: [unprovable] }, 30 * DAY, NOW)).toEqual([]);
+    expect(lastActiveMs(unprovableMerged)).toBeUndefined();
+    const projects = buildProjects([unprovable, unprovableMerged], new Set(), "/work", NOW);
+    for (const project of projects) {
+      expect(project.section).toBe("unknown");
+      expect(project.activeMs).toBeUndefined();
+    }
+    expect(
+      idleSafeCandidates({ candidates: [unprovable, unprovableMerged] }, 30 * DAY, NOW),
+    ).toEqual([]);
 
     const older = compileFilter("older:30d");
     expect(older?.(unprovable, { selectedIds: new Set(), now: NOW })).toBe(false);
+    expect(older?.(unprovableMerged, { selectedIds: new Set(), now: NOW })).toBe(false);
   });
 });

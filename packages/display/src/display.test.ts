@@ -517,35 +517,50 @@ describe("printStatusSummary", () => {
     expect(guardedOnly).toContain("Nothing automatically reclaimable here.");
     expect(guardedOnly).toContain("2 guarded item(s) found (4.0 KiB)");
     expect(guardedOnly).toContain("incomplete scan: 1 folder could not be read");
+    const guardedPartial = captureStatus(
+      baseStatus({
+        protectedCount: 1,
+        protectedBytes: 4096,
+        protectedBytesPartial: true,
+        complete: false,
+      }),
+    );
+    expect(guardedPartial).toContain("1 guarded item(s) found (~4.0 KiB)");
   });
 
-  test("renders partial bytes, exact sub-day idle duration, and worktree parity", () => {
+  test("renders partial bytes on affected subtotals, exact sub-day idle duration, and worktree parity", () => {
     const output = captureStatus(
       baseStatus({
         skippedDirs: 2,
         bytesPartial: true,
-        partialByteCount: 1,
+        partialByteCount: 2,
         complete: false,
-        reclaimableBytes: 8192,
-        safeBytes: 8192,
-        kinds: [{ kind: "node_modules", bytes: 8192, count: 2 }],
+        reclaimableBytes: 12_288,
+        safeBytes: 12_288,
+        kinds: [
+          { kind: "node_modules", bytes: 8192, count: 2, bytesPartial: true },
+          { kind: "target", bytes: 4096, count: 1 },
+        ],
         idle: {
-          days: 1,
+          days: 0.5,
           windowMs: 12 * 3_600_000,
           windowLabel: "12+ hours",
           projects: 1,
           bytes: 4096,
-          kinds: [{ kind: "node_modules", bytes: 4096, count: 1 }],
+          bytesPartial: true,
+          kinds: [{ kind: "node_modules", bytes: 4096, count: 1, bytesPartial: true }],
         },
         finishedWorktrees: {
           projects: 1,
           bytes: 4096,
-          kinds: [{ kind: "node_modules", bytes: 4096, count: 1 }],
+          bytesPartial: true,
+          kinds: [{ kind: "node_modules", bytes: 4096, count: 1, bytesPartial: true }],
           items: [
             {
               name: "done-wt",
               path: "/work/app/.worktrees/done-wt",
               bytes: 4096,
+              bytesPartial: true,
               idleDays: 3,
               idleMs: 3 * 86_400_000,
               worktreeOf: "/work/app",
@@ -556,31 +571,76 @@ describe("printStatusSummary", () => {
         branchMissingWorktrees: {
           projects: 1,
           bytes: 4096,
+          bytesPartial: true,
         },
         projects: [
           {
             name: "gone-wt",
             path: "/work/app/.worktrees/gone-wt",
             bytes: 4096,
+            bytesPartial: true,
             idleDays: 0,
             idleMs: 14 * 3_600_000,
             worktreeOf: "/work/app",
             worktreeState: "upstream_gone",
           },
+          {
+            name: "exact-proj",
+            path: "/work/exact-proj",
+            bytes: 4096,
+            idleDays: 40,
+            idleMs: 40 * 86_400_000,
+          },
         ],
       }),
     );
-    expect(output).toContain("~8.0 KiB you could free");
-    expect(output).toContain("4.0 KiB in 1 finished worktree");
-    expect(output).toContain("4.0 KiB in 1 project idle 12+ hours");
-    expect(output).toContain("1 worktree with tracking branch missing (4.0 KiB) · check git");
+    expect(output).toContain("~12.0 KiB you could free");
+    expect(output).toContain("~4.0 KiB in 1 finished worktree");
+    expect(output).toContain("~4.0 KiB in 1 project idle 12+ hours");
+    expect(output).toContain("1 worktree with tracking branch missing (~4.0 KiB) · check git");
     expect(output).toContain(
-      "incomplete scan: 2 folders could not be read · 1 item partially sized",
+      "incomplete scan: 2 folders could not be read · 2 items partially sized",
     );
+    expect(output).toContain("node_modules   ~8.0 KiB  2 items");
+    expect(output).toContain("target          4.0 KiB  1 item");
     expect(output).toContain("Finished worktrees");
-    expect(output).toContain("done-wt (app · merged)");
+    expect(output).toContain("done-wt (app · merged)   ~4.0 KiB");
     expect(output).toContain("Idle 12+ hours");
-    expect(output).toContain("gone-wt (app · branch missing)");
+    expect(output).toContain("gone-wt (app · branch missing)   ~4.0 KiB");
+    expect(output).toContain("exact-proj                        4.0 KiB");
     expect(output).toContain("14 hours");
+
+    const mixedOutput = captureStatus(
+      baseStatus({
+        bytesPartial: true,
+        partialByteCount: 1,
+        complete: false,
+        reclaimableBytes: 8192,
+        safeBytes: 8192,
+        protectedCount: 1,
+        protectedBytes: 2048,
+        protectedBytesPartial: true,
+        kinds: [{ kind: "node_modules", bytes: 8192, count: 2, bytesPartial: true }],
+        idle: {
+          days: 30,
+          windowMs: 30 * 86_400_000,
+          windowLabel: "30+ days",
+          projects: 1,
+          bytes: 4096,
+          bytesPartial: true,
+          kinds: [{ kind: "node_modules", bytes: 4096, count: 1, bytesPartial: true }],
+        },
+        finishedWorktrees: {
+          projects: 1,
+          bytes: 4096,
+          kinds: [{ kind: "node_modules", bytes: 4096, count: 1 }],
+          items: [],
+        },
+      }),
+    );
+    expect(mixedOutput).toContain("4.0 KiB in 1 finished worktree");
+    expect(mixedOutput).not.toContain("~4.0 KiB in 1 finished worktree");
+    expect(mixedOutput).toContain("~4.0 KiB in 1 project idle 30+ days");
+    expect(mixedOutput).toContain("1 guarded item(s) found (~2.0 KiB)");
   });
 });
