@@ -514,9 +514,12 @@ test.skipIf(process.platform === "win32")(
     await holder.acquired();
     holder.kill("SIGSTOP");
     try {
+      const expected = onlyOwner(root).owner.hostId.startsWith("machine:")
+        ? "owner is live"
+        : "owner proof is uncertain";
       const result = removeProvenStaleApplyLocks();
       expect(result.removed).toHaveLength(0);
-      expect(result.kept[0]?.reason).toBe("owner is live");
+      expect(result.kept[0]?.reason).toBe(expected);
     } finally {
       holder.kill("SIGCONT");
       holder.kill("SIGKILL");
