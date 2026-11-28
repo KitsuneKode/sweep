@@ -2,6 +2,9 @@ import APPLY_REPORT_SCHEMA_JSON from "../schemas/apply-report.schema.json";
 import PROTOCOL_SHARED_SCHEMA_JSON from "../schemas/shared.schema.json";
 import SCAN_EVENT_SCHEMA_JSON from "../schemas/scan-event.schema.json";
 import SCAN_PLAN_SCHEMA_JSON from "../schemas/scan-plan.schema.json";
+import SPACE_CACHE_SCHEMA_JSON from "../schemas/space-cache.schema.json";
+import SPACE_EVENT_SCHEMA_JSON from "../schemas/space-event.schema.json";
+import SPACE_REPORT_SCHEMA_JSON from "../schemas/space-report.schema.json";
 
 export const PROTOCOL_VERSION = "1" as const;
 
@@ -279,6 +282,9 @@ export const SCAN_PLAN_SCHEMA = SCAN_PLAN_SCHEMA_JSON;
 export const APPLY_REPORT_SCHEMA = APPLY_REPORT_SCHEMA_JSON;
 export const PROTOCOL_SHARED_SCHEMA = PROTOCOL_SHARED_SCHEMA_JSON;
 export const SCAN_EVENT_SCHEMA = SCAN_EVENT_SCHEMA_JSON;
+export const SPACE_CACHE_SCHEMA = SPACE_CACHE_SCHEMA_JSON;
+export const SPACE_EVENT_SCHEMA = SPACE_EVENT_SCHEMA_JSON;
+export const SPACE_REPORT_SCHEMA = SPACE_REPORT_SCHEMA_JSON;
 
 export const SCAN_EVENT_TYPES = [
   "scan_started",
@@ -475,6 +481,173 @@ export interface StatusSummary {
   kinds: StatusKindSummary[];
   /** The idle projects holding the most, largest first. */
   projects: StatusProject[];
+}
+
+export const SPACE_CATEGORY_IDS = [
+  "apps",
+  "developer",
+  "photos",
+  "videos",
+  "music",
+  "documents",
+  "downloads",
+  "system_data",
+  "caches",
+  "trash",
+  "other",
+] as const;
+export type SpaceCategoryId = (typeof SPACE_CATEGORY_IDS)[number];
+export type SpaceScope = "home" | "volume" | "path";
+export type SpaceMetric = "allocated" | "apparent";
+export type SpaceIncompleteReason =
+  | "permission_denied"
+  | "tcc_or_permission"
+  | "hardlink_dedup_cap"
+  | "cycle_cap"
+  | "queue_cap"
+  | "unreadable_entries"
+  | "no_recall_policy_unavailable"
+  | "cancelled";
+export type SpaceScopeExclusion =
+  | "cloud_placeholders_excluded"
+  | "other_volumes_excluded"
+  | "outside_home_scope_excluded"
+  | "wsl_windows_drives_excluded"
+  | "snapshot_trees_excluded"
+  | "virtual_or_autofs_excluded"
+  | "privacy_containers_excluded";
+export type SpaceAccountingCaveat =
+  | "clone_or_compression_overlap"
+  | "allocated_unavailable"
+  | "placeholder_allocation_unknown"
+  | "cow_unproved_domain"
+  | "non_local_filesystem";
+
+/** One read-only storage bucket. Byte fields are omitted rather than fabricated when unknown. */
+export interface SpaceCategory {
+  id: SpaceCategoryId;
+  label: string;
+  allocatedBytes?: number;
+  apparentBytes?: number;
+  fileCount: number;
+  nameCount: number;
+  bytesKnown: boolean;
+  unknownReason?:
+    | "tcc_or_permission"
+    | "hardlink_dedup_cap"
+    | "incomparable_domain"
+    | "invalid_residual"
+    | "placeholder_allocation_unknown"
+    | "not_applicable_for_scope";
+  /** This initial read-only contract exposes no actionable category. */
+  actionability: "info_only";
+  insight: string;
+  subgroups: [];
+}
+
+export interface SpaceVolume {
+  mountPoint: string;
+  fsType?: string;
+  totalBytes?: number;
+  usedBytes?: number;
+  availableBytes?: number;
+  estimatedPurgeableBytes?: number;
+  snapshotCount?: number;
+  bytesBasis: "statvfs" | "GetDiskFreeSpaceEx" | "unavailable";
+  accountingDomainComparable: boolean;
+}
+
+export interface SpaceCoverage {
+  scannedDirs: number;
+  scannedFiles: number;
+  scannedNames: number;
+  skippedDirs: number;
+  skippedFiles: number;
+  permissionDeniedDirs: number;
+  crossDeviceSkippedDirs: number;
+  hardlinkDedupedInodes: number;
+  hardlinkDedupCapHit: boolean;
+  cycleCapHit: boolean;
+  complete: boolean;
+  incompleteReasons: SpaceIncompleteReason[];
+  scopeExclusions: SpaceScopeExclusion[];
+  accountingCaveats: SpaceAccountingCaveat[];
+}
+
+/**
+ * Read-only "where your space goes" report. It intentionally has no selected
+ * candidate IDs, no plan handoff, and no executable action representation.
+ */
+export interface SpaceReport {
+  protocolVersion: typeof PROTOCOL_VERSION;
+  reportVersion: "1";
+  readOnly: true;
+  scope: SpaceScope;
+  targetDir: string;
+  redacted: boolean;
+  createdAt: string;
+  elapsedMs: number;
+  engine: "js" | "rust";
+  metric: SpaceMetric;
+  cached: boolean;
+  cacheAgeMs?: number;
+  volume?: SpaceVolume;
+  coverage: SpaceCoverage;
+  categories: SpaceCategory[];
+  /** Always empty in the read-only implementation; deletion authority is not represented here. */
+  actions: [];
+}
+
+/** Aggregate category counters safe for progress events and path-free cache snapshots. */
+export interface SpaceCategoryProgress {
+  id: SpaceCategoryId;
+  allocatedBytes?: number;
+  apparentBytes?: number;
+  fileCount: number;
+  nameCount: number;
+  bytesKnown: boolean;
+  unknownReason?: SpaceCategory["unknownReason"];
+}
+
+/** NDJSON lifecycle events for a read-only space scan. */
+export type SpaceEvent =
+  | {
+      type: "space_started";
+      targetDir: string;
+      scope: SpaceScope;
+      redacted: boolean;
+      volume?: SpaceVolume;
+    }
+  | {
+      type: "space_progress";
+      scannedDirs: number;
+      scannedFiles: number;
+      skippedDirs: number;
+      currentDir?: string;
+      categories: SpaceCategoryProgress[];
+    }
+  | {
+      type: "space_warning";
+      code: string;
+      detail?: string;
+    }
+  | {
+      type: "space_completed";
+      report: SpaceReport;
+    };
+
+/** Aggregate-only L4 cache snapshot. It intentionally contains no paths, mount labels, project names, or free text. */
+export interface SpaceCacheSnapshot {
+  protocolVersion: typeof PROTOCOL_VERSION;
+  cacheVersion: "1";
+  key: string;
+  createdAt: string;
+  scope: SpaceScope;
+  engine: "js" | "rust";
+  metric: SpaceMetric;
+  volume?: Omit<SpaceVolume, "mountPoint" | "fsType">;
+  coverage: SpaceCoverage;
+  categories: SpaceCategoryProgress[];
 }
 
 export interface ScanPlan {
