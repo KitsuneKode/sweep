@@ -135,12 +135,40 @@ function splitEntriesByPathBudget(entries: ScanEntry[]): ScanEntry[][] {
   return chunks;
 }
 
+type NestedGitHint = "found" | "not_found";
+
 interface SubtreeSize {
   bytes: number;
   /** Bytes exclusive to this entry (excluding hardlinks shared outside it). */
   uniqueBytes: number;
   /** `false` when part of the subtree could not be read - `bytes` is a floor. */
   complete: boolean;
+}
+
+const MAX_NESTED_GIT_DIRS = 100_000;
+const MAX_NESTED_GIT_ENTRIES = 1_000_000;
+const MAX_NESTED_GIT_DEPTH = 128;
+const CASE_INSENSITIVE_DOT_GIT = process.platform === "darwin" || process.platform === "win32";
+
+function isDotGitBuffer(name: Buffer): boolean {
+  if (name.length !== 4 || name[0] !== 0x2e) return false;
+  if (CASE_INSENSITIVE_DOT_GIT) {
+    return (name[1]! | 0x20) === 0x67 && (name[2]! | 0x20) === 0x69 && (name[3]! | 0x20) === 0x74;
+  }
+  return name[1] === 0x67 && name[2] === 0x69 && name[3] === 0x74;
+}
+
+const scannedNestedGitHints = new WeakMap<ScanResult, ReadonlyMap<string, NestedGitHint>>();
+
+/**
+ * Retrieve any definite nested-`.git` scan outcomes (`found` / `not_found`)
+ * gathered during `scan()`, so downstream tracked-file checks avoid walking
+ * large directory candidates a second time.
+ */
+export function getScanNestedGitHints(
+  result: ScanResult,
+): ReadonlyMap<string, NestedGitHint> | undefined {
+  return scannedNestedGitHints.get(result);
 }
 
 interface SharedInode {
@@ -271,8 +299,9 @@ export async function exactSizeDetailed(
   signal?: AbortSignal,
   budget = new ResourceBudget(),
   tracker?: HardlinkTracker,
+  nestedGitHints?: Map<string, NestedGitHint>,
 ): Promise<SubtreeSize> {
-  return metadataSize(entryPath, true, signal, budget, tracker);
+  return metadataSize(entryPath, true, signal, budget, tracker, nestedGitHints);
 }
 
 /** Per-artifact hard links are counted once in apparent mode. */
@@ -281,8 +310,9 @@ export async function apparentSizeDetailed(
   signal?: AbortSignal,
   budget = new ResourceBudget(),
   tracker?: HardlinkTracker,
+  nestedGitHints?: Map<string, NestedGitHint>,
 ): Promise<SubtreeSize> {
-  return metadataSize(entryPath, false, signal, budget, tracker);
+  return metadataSize(entryPath, false, signal, budget, tracker, nestedGitHints);
 }
 
 async function metadataSize(
@@ -291,6 +321,7 @@ async function metadataSize(
   signal: AbortSignal | undefined,
   budget: ResourceBudget,
   tracker?: HardlinkTracker,
+  nestedGitHints?: Map<string, NestedGitHint>,
 ): Promise<SubtreeSize> {
   let bytes = 0;
   let singleLinkBytes = 0;
@@ -298,6 +329,10 @@ async function metadataSize(
   let complete = true;
   let localCapped = false;
   let finished = false;
+  let visitedDirs = 0;
+  let visitedEntries = 0;
+  let hasGitEntry = false;
+  let nestedGitWithinBounds = true;
   // The dedup sets and stack die with this job, so they bound peak memory -
   // not a cumulative total. The walk already charged these paths against the
   // scan-wide budget; sizing bounds itself with per-job caps derived from the
@@ -307,7 +342,7 @@ async function metadataSize(
   const pendingCap = budget.limits.maxQueuedDirs;
   const links = new Map<string, SharedInode>();
   const dirs = new Set<string>();
-  const stack: (string | Buffer)[] = [];
+  const stack: Array<{ path: string | Buffer; depth: number }> = [];
   const price = (stat: import("node:fs").BigIntStats | import("node:fs").Stats, root = false) => {
     if (!stat.isFile() && !(stat.isSymbolicLink() && (!exact || root))) return;
     const rawSize = Number(stat.size);
@@ -345,12 +380,12 @@ async function metadataSize(
     bytes = checkedBytes(bytes, rawSize);
   };
   if (!budget.sizingDirectory(entryPath)) return { bytes: 0, uniqueBytes: 0, complete: false };
-  stack.push(entryPath);
+  stack.push({ path: entryPath, depth: 0 });
   try {
     while (stack.length) {
       budget.check();
       if (signal?.aborted) return { bytes, uniqueBytes, complete: false };
-      const path = stack.pop()!;
+      const { path, depth } = stack.pop()!;
       budget.releaseSizingDirectory(path);
       try {
         const stat = await lstat(path, { bigint: true });
@@ -372,6 +407,8 @@ async function metadataSize(
           }
           dirs.add(id);
         }
+        visitedDirs += 1;
+        if (visitedDirs > MAX_NESTED_GIT_DIRS) nestedGitWithinBounds = false;
         const parent = Buffer.concat([Buffer.from(path), Buffer.from(sep)]);
         const processNames = async (names: Buffer[]) => {
           await mapPool(names, SIZE_CONCURRENCY, async (name) => {
@@ -387,13 +424,14 @@ async function metadataSize(
               let childStat: import("node:fs").Stats | import("node:fs").BigIntStats =
                 await lstat(child);
               if (childStat.isDirectory() && !childStat.isSymbolicLink()) {
+                if (depth >= MAX_NESTED_GIT_DEPTH) nestedGitWithinBounds = false;
                 if (stack.length >= pendingCap || !budget.sizingDirectory(child)) {
                   // Job-local queue at cap - leave the rest of this subtree
                   // unsized rather than letting transient state grow unbounded.
                   complete = false;
                   return;
                 }
-                stack.push(child);
+                stack.push({ path: child, depth: depth + 1 });
               } else {
                 if (childStat.nlink > 1) childStat = await lstat(child, { bigint: true });
                 price(childStat);
@@ -406,6 +444,9 @@ async function metadataSize(
         };
         let names: Buffer[] = [];
         for await (const { name } of directoryEntries(path, budget, signal)) {
+          visitedEntries += 1;
+          if (visitedEntries > MAX_NESTED_GIT_ENTRIES) nestedGitWithinBounds = false;
+          if (depth <= MAX_NESTED_GIT_DEPTH && isDotGitBuffer(name)) hasGitEntry = true;
           names.push(name);
           if (names.length === 32) {
             await processNames(names);
@@ -428,11 +469,22 @@ async function metadataSize(
       }
     }
     finished = !signal?.aborted;
-    return { bytes, uniqueBytes, complete: complete && finished };
+    if (visitedDirs > 0 && nestedGitHints && nestedGitWithinBounds) {
+      if (hasGitEntry) {
+        nestedGitHints.set(entryPath, "found");
+      } else if (complete && finished) {
+        nestedGitHints.set(entryPath, "not_found");
+      }
+    }
+    return {
+      bytes,
+      uniqueBytes,
+      complete: complete && finished,
+    };
   } finally {
     budget.releaseSizingHardlinkIdentities(links.size);
     budget.releaseSizingDirectoryIdentities(dirs.size);
-    for (const path of stack) budget.releaseSizingDirectory(path);
+    for (const item of stack) budget.releaseSizingDirectory(item.path);
     if (finished && tracker) {
       tracker.recordSingleLink(singleLinkBytes);
       for (const entry of links.values()) {
@@ -448,9 +500,10 @@ async function applyFallbackSizeAsync(
   signal?: AbortSignal,
   budget = new ResourceBudget(),
   tracker?: HardlinkTracker,
+  nestedGitHints?: Map<string, NestedGitHint>,
 ): Promise<SubtreeSize> {
   return entry.entryType === "directory"
-    ? apparentSizeDetailed(entry.path, signal, budget, tracker)
+    ? apparentSizeDetailed(entry.path, signal, budget, tracker, nestedGitHints)
     : statFallback(entry.path, tracker);
 }
 
@@ -513,6 +566,7 @@ export class ProgressiveSizer {
       ...hooks.limits,
     }),
     private readonly tracker?: HardlinkTracker,
+    private readonly nestedGitHints?: Map<string, NestedGitHint>,
   ) {
     this.signal = signal
       ? AbortSignal.any([signal, this.controller.signal])
@@ -577,6 +631,7 @@ export class ProgressiveSizer {
                 this.signal,
                 this.budget,
                 useTracker,
+                this.nestedGitHints,
               );
               if (useTracker) this.trackerRecorded.add(entry);
               entry.estimatedBytes = size.bytes;
@@ -606,7 +661,13 @@ export class ProgressiveSizer {
       await mapPool(batch, 2, async (entry) => {
         const useTracker =
           this.tracker && !this.trackerRecorded.has(entry) ? this.tracker : undefined;
-        const size = await apparentSizeDetailed(entry.path, this.signal, this.budget, useTracker);
+        const size = await apparentSizeDetailed(
+          entry.path,
+          this.signal,
+          this.budget,
+          useTracker,
+          this.nestedGitHints,
+        );
         if (useTracker) this.trackerRecorded.add(entry);
         entry.estimatedBytes = size.bytes;
         entry.uniqueBytes = size.uniqueBytes;
@@ -697,12 +758,15 @@ export async function scan(
     ...hooks.limits,
   });
   const hardlinks = new HardlinkTracker(budget.limits.maxIdentities, budget);
+  const nestedGitHints = new Map<string, NestedGitHint>();
   // Reparse-point/junction detection is a Windows-only concern; Dirent already
   // reports symlinks authoritatively on POSIX platforms.
   const needsReparseCheck = platform === "win32";
   // Apparent metadata sizing streams during discovery. Exact mode sizes
   // after discovery using the same resource budget.
-  const sizer = !exact ? new ProgressiveSizer(countingHooks, signal, budget, hardlinks) : null;
+  const sizer = !exact
+    ? new ProgressiveSizer(countingHooks, signal, budget, hardlinks, nestedGitHints)
+    : null;
 
   type Frame = { dir: string; depth: number };
 
@@ -959,6 +1023,7 @@ export async function scan(
         { ...countingHooks, signal },
         budget,
         hardlinks,
+        nestedGitHints,
       );
     }
     // Terminal emit lands sizedCount == found so a meter drawn from progress
@@ -968,7 +1033,7 @@ export async function scan(
     const hasPartialCandidate = entries.some((e) => e.bytesKnown === false);
     const uniqueBytesPartial =
       hardlinks.isCapped() || (hasPartialCandidate && hardlinks.hasMultiLinkInodes());
-    return {
+    const result: ScanResult = {
       targetIdentity,
       entries,
       estimatedTotalBytes: entries.reduce((sum, e) => checkedBytes(sum, e.estimatedBytes), 0),
@@ -979,6 +1044,8 @@ export async function scan(
       // A partial candidate cannot support an exact byte claim.
       exact: exact && !hasPartialCandidate,
     };
+    if (nestedGitHints.size > 0) scannedNestedGitHints.set(result, nestedGitHints);
+    return result;
   } finally {
     signal?.removeEventListener("abort", wakeWaiters);
     await sizer?.dispose();
@@ -993,14 +1060,15 @@ async function applySizeEstimatesPostWalk(
   hooks: ScanHooks,
   budget: ResourceBudget,
   tracker?: HardlinkTracker,
+  nestedGitHints?: Map<string, NestedGitHint>,
 ): Promise<void> {
   const signal = hooks.signal;
 
   await mapPool(entries, SIZE_CONCURRENCY, async (entry) => {
     if (signal?.aborted) return;
     const size = exact
-      ? await exactSizeDetailed(entry.path, signal, budget, tracker)
-      : await applyFallbackSizeAsync(entry, signal, budget, tracker);
+      ? await exactSizeDetailed(entry.path, signal, budget, tracker, nestedGitHints)
+      : await applyFallbackSizeAsync(entry, signal, budget, tracker, nestedGitHints);
     entry.estimatedBytes = size.bytes;
     entry.uniqueBytes = size.uniqueBytes;
     entry.bytesKnown = size.complete;

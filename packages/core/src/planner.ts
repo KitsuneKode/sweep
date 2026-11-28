@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { mapPool } from "./async-pool.js";
-import { gitTrackedPaths } from "./git-tracked.js";
+import { gitTrackedPathsAsync, type NestedGitCheckStatus } from "./git-tracked.js";
 import { ProjectActivityIndex } from "./project-activity.js";
+import { getScanNestedGitHints } from "./scanner.js";
 import { WorktreeIndex, type WorktreeInfo } from "./worktree-info.js";
 
 export const GIT_TRACKED_REASON = "git-tracked";
@@ -46,6 +47,10 @@ import {
 
 export interface PlanInsightsOptions {
   signal?: AbortSignal;
+  /** Pre-computed nested-`.git` hints from sizing walks (`found` / `not_found`). */
+  nestedGitHints?: ReadonlyMap<string, NestedGitCheckStatus>;
+  /** True when the native scan already classified git-tracked / nested-`.git` candidates. */
+  skipGitTracked?: boolean;
 }
 
 export async function buildPlan(
@@ -55,6 +60,7 @@ export async function buildPlan(
   options?: PlanInsightsOptions,
 ): Promise<ScanPlan> {
   const candidates = result.entries.map((entry) => toCandidate(entry));
+  const nestedGitHints = options?.nestedGitHints ?? getScanNestedGitHints(result);
 
   return await applyPlanInsights(
     {
@@ -82,7 +88,7 @@ export async function buildPlan(
       selectedCandidateIds: [],
       createdAt: new Date().toISOString(),
     },
-    options,
+    { ...options, ...(nestedGitHints ? { nestedGitHints } : {}) },
   );
 }
 
@@ -91,8 +97,12 @@ export async function applyPlanInsights(
   plan: ScanPlan,
   options?: PlanInsightsOptions,
 ): Promise<ScanPlan> {
+  const enriched = enrichCandidates(plan.candidates);
+  const trackedApplied = options?.skipGitTracked
+    ? enriched
+    : await blockGitTracked(enriched, options?.nestedGitHints);
   const candidates = await withProjectActivity(
-    normalizeSelectionDefaults(blockGitTracked(enrichCandidates(plan.candidates))),
+    normalizeSelectionDefaults(trackedApplied),
     options?.signal,
   );
   const selectedCandidateIds = compileSelectedCandidateIds(candidates, plan.selectionPolicy);
@@ -190,10 +200,14 @@ export function restrictSelectionToIdle(
  * least `dangerous` with `contains-git-repository` and is never pre-selected.
  * Already-blocked rows are skipped because blocked is final.
  */
-function blockGitTracked(candidates: ScanCandidate[]): ScanCandidate[] {
+async function blockGitTracked(
+  candidates: ScanCandidate[],
+  nestedGitHints?: ReadonlyMap<string, NestedGitCheckStatus>,
+): Promise<ScanCandidate[]> {
   const checkable = candidates.filter((candidate) => candidate.riskTier !== "blocked");
-  const { tracked, unknown, containsGitRepo } = gitTrackedPaths(
+  const { tracked, unknown, containsGitRepo } = await gitTrackedPathsAsync(
     checkable.map((candidate) => candidate.path),
+    nestedGitHints ? { nestedGitHints } : undefined,
   );
   if (tracked.size === 0 && unknown.size === 0 && containsGitRepo.size === 0) return candidates;
   const addReason = (reasons: string[], reason: string): string[] =>

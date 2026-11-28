@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -8,11 +8,12 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { mapPool } from "./async-pool.js";
 import { lookupExecutable } from "./executable-lookup.js";
 import { isReparsePointOrSymlink } from "./guardrails.js";
-import { acquireRustEngine, probeRustEngine } from "./rust-engine.js";
+import { acquireRustEngine, probeRustEngine, readRustEngineCapabilities } from "./rust-engine.js";
 
 /**
  * Build output is never committed. A candidate that contains (or is) a file
@@ -129,6 +130,7 @@ const MAX_NESTED_GIT_DEPTH = 128;
 const IS_MACOS = process.platform === "darwin";
 const IS_WINDOWS = process.platform === "win32";
 const CASE_INSENSITIVE_DOT_GIT = IS_MACOS || IS_WINDOWS;
+const GIT_QUERY_CONCURRENCY = Math.min(16, Math.max(4, availableParallelism()));
 
 function isRealDirectory(path: string): { isDir: boolean; permissionDenied: boolean } {
   try {
@@ -264,58 +266,39 @@ export interface GitTrackedResult {
 
 export const TRACKED_STATUS_HEADER = "SWEEP_TRACKED_V4";
 
+export interface GitTrackedOptions {
+  /** Pre-computed nested-`.git` outcomes gathered during scan/sizing walks. */
+  nestedGitHints?: ReadonlyMap<string, NestedGitCheckStatus> | undefined;
+}
+
 function emptyTrackedResult(): GitTrackedResult {
   return { tracked: new Set(), unknown: new Set(), containsGitRepo: new Set() };
 }
 
-/**
- * Classify `paths` into git-tracked, unknown-status, and nested-repository
- * subsets. Paths outside any repository with no nested `.git` appear in none
- * of the sets. When a repository's tracked files cannot be verified, its paths
- * are reported in `unknown` so callers fail closed instead of treating them as
- * untracked.
- *
- * When a compatible `SWEEP_TRACKED_V4` native engine is available, it runs the
- * same git-first rule across repositories in parallel (falling back to its
- * validated native index reader only when `git` is unavailable). Without a
- * compatible engine, git answers directly here.
- */
-export function gitTrackedPaths(paths: readonly string[]): GitTrackedResult {
-  if (paths.length === 0) return emptyTrackedResult();
-  return gitTrackedPathsViaEngine(paths) ?? gitTrackedPathsViaGit(paths);
+function buildEngineTrackedRequest(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): { args: string[]; input: string } {
+  const hints = options?.nestedGitHints;
+  if (hints && hints.size > 0 && readRustEngineCapabilities()?.trackedStatusHints === true) {
+    const records = paths.map((path) => {
+      const hint = hints.get(path);
+      const tag =
+        hint === "not_found" ? "N" : hint === "found" ? "F" : hint === "unknown" ? "U" : "?";
+      return `${tag}\t${path}`;
+    });
+    return { args: ["tracked", "--status-hints"], input: `${records.join("\0")}\0` };
+  }
+  return { args: ["tracked", "--status"], input: `${paths.join("\0")}\0` };
 }
 
-/** Null when the engine is unavailable or did not speak `SWEEP_TRACKED_V4` cleanly. */
-export function gitTrackedPathsViaEngine(paths: readonly string[]): GitTrackedResult | null {
-  const probe = probeRustEngine();
-  if (!probe.available) return null;
-  let engine: string;
-  try {
-    engine = acquireRustEngine().identity.path;
-  } catch {
-    return null;
-  }
-  const result = spawnSync(engine, ["tracked", "--status"], {
-    input: `${paths.join("\0")}\0`,
-    encoding: "utf8",
-    timeout: 60_000,
-    killSignal: "SIGKILL",
-    maxBuffer: MAX_GIT_STDOUT_BYTES,
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  if (
-    result.error !== undefined ||
-    result.signal !== null ||
-    result.status !== 0 ||
-    typeof result.stdout !== "string" ||
-    !result.stdout.endsWith("\0")
-  ) {
-    return null;
-  }
-  const records = result.stdout.split("\0");
+function parseEngineTrackedStdout(
+  stdout: string,
+  asked: ReadonlySet<string>,
+): GitTrackedResult | null {
+  if (!stdout.endsWith("\0")) return null;
+  const records = stdout.split("\0");
   if (records[0] !== TRACKED_STATUS_HEADER) return null;
-  // Only ever answer about paths that were asked about.
-  const asked = new Set(paths);
   const tracked = new Set<string>();
   const unknown = new Set<string>();
   const containsGitRepo = new Set<string>();
@@ -337,6 +320,94 @@ export function gitTrackedPathsViaEngine(paths: readonly string[]): GitTrackedRe
   }
   for (const path of tracked) unknown.delete(path);
   return { tracked, unknown, containsGitRepo };
+}
+
+/**
+ * Classify `paths` into git-tracked, unknown-status, and nested-repository
+ * subsets. Paths outside any repository with no nested `.git` appear in none
+ * of the sets. When a repository's tracked files cannot be verified, its paths
+ * are reported in `unknown` so callers fail closed instead of treating them as
+ * untracked.
+ *
+ * When a compatible `SWEEP_TRACKED_V4` native engine is available, it runs the
+ * same git-first rule across repositories in parallel (falling back to its
+ * validated native index reader only when `git` is unavailable). Without a
+ * compatible engine, git answers directly here.
+ */
+export function gitTrackedPaths(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): GitTrackedResult {
+  if (paths.length === 0) return emptyTrackedResult();
+  return gitTrackedPathsViaEngine(paths, options) ?? gitTrackedPathsViaGit(paths, options);
+}
+
+/** Async variant using bounded concurrency for multi-repo git queries. */
+export async function gitTrackedPathsAsync(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): Promise<GitTrackedResult> {
+  if (paths.length === 0) return emptyTrackedResult();
+  return (
+    (await gitTrackedPathsViaEngineAsync(paths, options)) ??
+    (await gitTrackedPathsViaGitAsync(paths, options))
+  );
+}
+
+/** Null when the engine is unavailable or did not speak `SWEEP_TRACKED_V4` cleanly. */
+export function gitTrackedPathsViaEngine(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): GitTrackedResult | null {
+  const probe = probeRustEngine();
+  if (!probe.available) return null;
+  let engine: string;
+  try {
+    engine = acquireRustEngine().identity.path;
+  } catch {
+    return null;
+  }
+  const { args, input } = buildEngineTrackedRequest(paths, options);
+  const result = spawnSync(engine, args, {
+    input,
+    encoding: "utf8",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+    maxBuffer: MAX_GIT_STDOUT_BYTES,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  if (
+    result.error !== undefined ||
+    result.signal !== null ||
+    result.status !== 0 ||
+    typeof result.stdout !== "string"
+  ) {
+    return null;
+  }
+  return parseEngineTrackedStdout(result.stdout, new Set(paths));
+}
+
+/** Async variant of `gitTrackedPathsViaEngine`. */
+export async function gitTrackedPathsViaEngineAsync(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): Promise<GitTrackedResult | null> {
+  const probe = probeRustEngine();
+  if (!probe.available) return null;
+  let engine: string;
+  try {
+    engine = acquireRustEngine().identity.path;
+  } catch {
+    return null;
+  }
+  const { args, input } = buildEngineTrackedRequest(paths, options);
+  const stdout = await runProcessAsync(engine, args, {
+    stdin: input,
+    timeoutMs: 60_000,
+    maxBytes: MAX_GIT_STDOUT_BYTES,
+  });
+  if (stdout === null) return null;
+  return parseEngineTrackedStdout(stdout, new Set(paths));
 }
 
 interface FoldingRules {
@@ -403,6 +474,76 @@ export function sameRepoRoot(expected: string, reported: string): boolean {
   }
 }
 
+function runProcessAsync(
+  binary: string,
+  args: readonly string[],
+  options: {
+    env?: NodeJS.ProcessEnv;
+    stdin?: string;
+    timeoutMs: number;
+    maxBytes: number;
+  },
+): Promise<string | null> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    let stdoutBytes = 0;
+    const chunks: Buffer[] = [];
+    let proc: ReturnType<typeof spawn>;
+    try {
+      proc = spawn(binary, [...args], {
+        env: options.env ?? process.env,
+        stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "ignore"],
+      });
+    } catch {
+      resolvePromise(null);
+      return;
+    }
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Child may already be exiting.
+      }
+      finish(null);
+    }, options.timeoutMs);
+    timer.unref();
+    if (options.stdin !== undefined && proc.stdin) {
+      proc.stdin.on("error", () => {
+        // Ignore EPIPE when child exits before reading full stdin.
+      });
+      proc.stdin.end(options.stdin);
+    }
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > options.maxBytes) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Child may already be exiting.
+        }
+        finish(null);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    proc.on("error", () => finish(null));
+    proc.on("close", (code, signal) => {
+      if (code !== 0 || signal !== null) {
+        finish(null);
+        return;
+      }
+      finish(Buffer.concat(chunks).toString("utf8"));
+    });
+  });
+}
+
 function runGitSubcommand(
   gitBinary: string,
   safeArgs: readonly string[],
@@ -429,6 +570,28 @@ function runGitSubcommand(
   return result.stdout;
 }
 
+function runGitSubcommandAsync(
+  gitBinary: string,
+  safeArgs: readonly string[],
+  root: string,
+  subcommandArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+  maxBytes: number,
+): Promise<string | null> {
+  return runProcessAsync(gitBinary, [...safeArgs, "-C", root, ...subcommandArgs], {
+    env,
+    timeoutMs: TIMEOUT_MS,
+    maxBytes,
+  });
+}
+
+function parseToplevelStdout(root: string, stdout: string | null): boolean {
+  if (stdout === null) return false;
+  const trimmed = stdout.replace(/[\r\n]+$/, "");
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return false;
+  return sameRepoRoot(root, trimmed);
+}
+
 function verifyGitToplevel(
   gitBinary: string,
   safeArgs: readonly string[],
@@ -443,29 +606,14 @@ function verifyGitToplevel(
     env,
     MAX_GIT_META_BYTES,
   );
-  if (stdout === null) return false;
-  const trimmed = stdout.replace(/[\r\n]+$/, "");
-  if (!trimmed || /[\0\r\n]/.test(trimmed)) return false;
-  return sameRepoRoot(root, trimmed);
+  return parseToplevelStdout(root, stdout);
 }
 
-function readGitFoldingConfig(
-  gitBinary: string,
-  safeArgs: readonly string[],
-  root: string,
-  env: NodeJS.ProcessEnv,
-): FoldingRules | null {
-  const stdout = runGitSubcommand(
-    gitBinary,
-    safeArgs,
-    root,
-    ["config", "--list", "--null"],
-    env,
-    MAX_GIT_META_BYTES,
-  );
+function parseFoldingConfigStdout(stdout: string | null): FoldingRules | null {
   if (stdout === null) return null;
   if (stdout.length > 0 && !stdout.endsWith("\0")) return null;
-  let ignoreCase = false;
+  // Fail toward the platform's case-insensitivity when core.ignorecase is absent.
+  let ignoreCase = CASE_INSENSITIVE_DOT_GIT;
   let precomposeUnicode = false;
   for (const record of stdout.split("\0")) {
     if (!record) continue;
@@ -486,6 +634,40 @@ function readGitFoldingConfig(
     ignoreCase,
     precomposeUnicode: precomposeUnicode || IS_MACOS,
   };
+}
+
+function readGitFoldingConfig(
+  gitBinary: string,
+  safeArgs: readonly string[],
+  root: string,
+  env: NodeJS.ProcessEnv,
+): FoldingRules | null {
+  const stdout = runGitSubcommand(
+    gitBinary,
+    safeArgs,
+    root,
+    ["config", "--list", "--null"],
+    env,
+    MAX_GIT_META_BYTES,
+  );
+  return parseFoldingConfigStdout(stdout);
+}
+
+async function readGitFoldingConfigAsync(
+  gitBinary: string,
+  safeArgs: readonly string[],
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<FoldingRules | null> {
+  const stdout = await runGitSubcommandAsync(
+    gitBinary,
+    safeArgs,
+    root,
+    ["config", "--list", "--null"],
+    env,
+    MAX_GIT_META_BYTES,
+  );
+  return parseFoldingConfigStdout(stdout);
 }
 
 function matchEntries(
@@ -516,17 +698,21 @@ function matchEntries(
   }
 }
 
-/**
- * Sanitized `git ls-files -z --cached --full-name` across every enclosing
- * repository (including directory candidates themselves) plus bounded `.git`
- * descent inside directory candidates.
- */
-export function gitTrackedPathsViaGit(paths: readonly string[]): GitTrackedResult {
+const BASE_FOLDING_RULES: FoldingRules = { ignoreCase: false, precomposeUnicode: IS_MACOS };
+const MAX_FOLDING_RULES: FoldingRules = { ignoreCase: true, precomposeUnicode: true };
+
+function collectRepoDiscovery(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): {
+  tracked: Set<string>;
+  unknown: Set<string>;
+  containsGitRepo: Set<string>;
+  byRoot: Map<string, string[]>;
+} {
   const tracked = new Set<string>();
   const unknown = new Set<string>();
   const containsGitRepo = new Set<string>();
-  if (paths.length === 0) return { tracked, unknown, containsGitRepo };
-
   const rootCache = new Map<string, readonly string[]>();
   const byRoot = new Map<string, string[]>();
   const dirCandidates: string[] = [];
@@ -545,11 +731,132 @@ export function gitTrackedPathsViaGit(paths: readonly string[]): GitTrackedResul
     }
   }
 
+  const hints = options?.nestedGitHints;
   for (const dir of dirCandidates) {
-    const nested = scanCandidateForDotGit(dir);
+    const nested = hints?.get(dir) ?? scanCandidateForDotGit(dir);
     if (nested === "found") containsGitRepo.add(dir);
     else if (nested === "unknown") unknown.add(dir);
   }
+
+  return { tracked, unknown, containsGitRepo, byRoot };
+}
+
+function splitRepoMembers(
+  root: string,
+  members: readonly string[],
+): {
+  repoRootMembers: string[];
+  rels: Array<{ rel: string; path: string }>;
+  outOfRoot: string[];
+} {
+  const repoRootMembers: string[] = [];
+  const rels: Array<{ rel: string; path: string }> = [];
+  const outOfRoot: string[] = [];
+  for (const path of members) {
+    const rawRel = relative(root, path);
+    if (rawRel === "") {
+      repoRootMembers.push(path);
+      continue;
+    }
+    const rel = IS_WINDOWS ? rawRel.split(sep).join("/") : rawRel;
+    if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
+      outOfRoot.push(path);
+      continue;
+    }
+    rels.push({ rel, path });
+  }
+  return { repoRootMembers, rels, outOfRoot };
+}
+
+function prepareLsFilesMatches(
+  stdout: string | null,
+  repoRootMembers: readonly string[],
+  rels: ReadonlyArray<{ rel: string; path: string }>,
+): {
+  failed: boolean;
+  repoTracked: Set<string>;
+  entries: string[];
+  remaining: Array<{ rel: string; path: string }>;
+  needsFoldingConfig: boolean;
+} {
+  if (stdout === null || (stdout.length > 0 && !stdout.endsWith("\0"))) {
+    return {
+      failed: true,
+      repoTracked: new Set(),
+      entries: [],
+      remaining: [],
+      needsFoldingConfig: false,
+    };
+  }
+  const entries = stdout.split("\0").filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    return {
+      failed: false,
+      repoTracked: new Set(),
+      entries,
+      remaining: [],
+      needsFoldingConfig: false,
+    };
+  }
+  const repoTracked = new Set<string>(repoRootMembers);
+  if (rels.length === 0) {
+    return {
+      failed: false,
+      repoTracked,
+      entries,
+      remaining: [],
+      needsFoldingConfig: false,
+    };
+  }
+  matchEntries(entries, rels, BASE_FOLDING_RULES, repoTracked);
+  const remaining = rels.filter((item) => !repoTracked.has(item.path));
+  if (remaining.length === 0) {
+    return {
+      failed: false,
+      repoTracked,
+      entries,
+      remaining,
+      needsFoldingConfig: false,
+    };
+  }
+  const potential = new Set<string>();
+  matchEntries(entries, remaining, MAX_FOLDING_RULES, potential);
+  return {
+    failed: false,
+    repoTracked,
+    entries,
+    remaining,
+    needsFoldingConfig: potential.size > 0,
+  };
+}
+
+function finalizeFoldedMatches(
+  entries: readonly string[],
+  remaining: ReadonlyArray<{ rel: string; path: string }>,
+  rules: FoldingRules | null,
+  repoTracked: Set<string>,
+): boolean {
+  if (rules === null) return false;
+  if (
+    rules.ignoreCase !== BASE_FOLDING_RULES.ignoreCase ||
+    rules.precomposeUnicode !== BASE_FOLDING_RULES.precomposeUnicode
+  ) {
+    matchEntries(entries, remaining, rules, repoTracked);
+  }
+  return true;
+}
+
+/**
+ * Sanitized `git ls-files -z --cached --full-name` across every enclosing
+ * repository (including directory candidates themselves) plus bounded `.git`
+ * descent inside directory candidates.
+ */
+export function gitTrackedPathsViaGit(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): GitTrackedResult {
+  if (paths.length === 0) return emptyTrackedResult();
+  const { tracked, unknown, containsGitRepo, byRoot } = collectRepoDiscovery(paths, options);
 
   if (byRoot.size === 0) {
     for (const path of tracked) unknown.delete(path);
@@ -574,25 +881,9 @@ export function gitTrackedPathsViaGit(paths: readonly string[]): GitTrackedResul
   }
   const env = gitEnv();
 
-  const baseRules: FoldingRules = { ignoreCase: false, precomposeUnicode: IS_MACOS };
-  const maxRules: FoldingRules = { ignoreCase: true, precomposeUnicode: true };
-
   for (const [root, members] of byRoot) {
-    const repoRootMembers: string[] = [];
-    const rels: Array<{ rel: string; path: string }> = [];
-    for (const path of members) {
-      const rawRel = relative(root, path);
-      if (rawRel === "") {
-        repoRootMembers.push(path);
-        continue;
-      }
-      const rel = IS_WINDOWS ? rawRel.split(sep).join("/") : rawRel;
-      if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
-        unknown.add(path);
-        continue;
-      }
-      rels.push({ rel, path });
-    }
+    const { repoRootMembers, rels, outOfRoot } = splitRepoMembers(root, members);
+    for (const path of outOfRoot) unknown.add(path);
     if (repoRootMembers.length === 0 && rels.length === 0) continue;
 
     if (!verifyGitToplevel(gitBinary, safeArgs, root, env)) {
@@ -608,40 +899,108 @@ export function gitTrackedPathsViaGit(paths: readonly string[]): GitTrackedResul
       env,
       MAX_GIT_STDOUT_BYTES,
     );
-    if (stdout === null || (stdout.length > 0 && !stdout.endsWith("\0"))) {
+    const prepared = prepareLsFilesMatches(stdout, repoRootMembers, rels);
+    if (prepared.failed) {
       for (const path of members) unknown.add(path);
       continue;
     }
-    const entries = stdout.split("\0").filter((entry) => entry.length > 0);
-    if (entries.length === 0) continue;
-
-    const repoTracked = new Set<string>();
-    for (const path of repoRootMembers) repoTracked.add(path);
-
-    if (rels.length > 0) {
-      matchEntries(entries, rels, baseRules, repoTracked);
-      const remaining = rels.filter((item) => !repoTracked.has(item.path));
-      if (remaining.length > 0) {
-        const potential = new Set<string>();
-        matchEntries(entries, remaining, maxRules, potential);
-        if (potential.size > 0) {
-          const rules = readGitFoldingConfig(gitBinary, safeArgs, root, env);
-          if (rules === null) {
-            for (const path of members) unknown.add(path);
-            continue;
-          }
-          if (
-            rules.ignoreCase !== baseRules.ignoreCase ||
-            rules.precomposeUnicode !== baseRules.precomposeUnicode
-          ) {
-            matchEntries(entries, remaining, rules, repoTracked);
-          }
-        }
+    if (prepared.needsFoldingConfig) {
+      const rules = readGitFoldingConfig(gitBinary, safeArgs, root, env);
+      if (
+        !finalizeFoldedMatches(prepared.entries, prepared.remaining, rules, prepared.repoTracked)
+      ) {
+        for (const path of members) unknown.add(path);
+        continue;
       }
     }
 
-    for (const path of repoTracked) tracked.add(path);
+    for (const path of prepared.repoTracked) tracked.add(path);
   }
+
+  for (const path of tracked) unknown.delete(path);
+  return { tracked, unknown, containsGitRepo };
+}
+
+/**
+ * Bounded-concurrency async equivalent of `gitTrackedPathsViaGit` for
+ * multi-repository scan roots.
+ */
+export async function gitTrackedPathsViaGitAsync(
+  paths: readonly string[],
+  options?: GitTrackedOptions,
+): Promise<GitTrackedResult> {
+  if (paths.length === 0) return emptyTrackedResult();
+  const { tracked, unknown, containsGitRepo, byRoot } = collectRepoDiscovery(paths, options);
+
+  if (byRoot.size === 0) {
+    for (const path of tracked) unknown.delete(path);
+    return { tracked, unknown, containsGitRepo };
+  }
+
+  const gitBinary = lookupExecutable("git").resolvedPath;
+  let safeArgs: string[] | undefined;
+  if (gitBinary) {
+    try {
+      safeArgs = gitSafeArgs();
+    } catch {
+      safeArgs = undefined;
+    }
+  }
+  if (!gitBinary || !safeArgs) {
+    for (const members of byRoot.values()) {
+      for (const path of members) unknown.add(path);
+    }
+    for (const path of tracked) unknown.delete(path);
+    return { tracked, unknown, containsGitRepo };
+  }
+  const env = gitEnv();
+  const repos = [...byRoot.entries()];
+
+  await mapPool(repos, GIT_QUERY_CONCURRENCY, async ([root, members]) => {
+    const { repoRootMembers, rels, outOfRoot } = splitRepoMembers(root, members);
+    for (const path of outOfRoot) unknown.add(path);
+    if (repoRootMembers.length === 0 && rels.length === 0) return;
+
+    const [toplevelStdout, lsFilesStdout] = await Promise.all([
+      runGitSubcommandAsync(
+        gitBinary,
+        safeArgs,
+        root,
+        ["rev-parse", "--show-toplevel"],
+        env,
+        MAX_GIT_META_BYTES,
+      ),
+      runGitSubcommandAsync(
+        gitBinary,
+        safeArgs,
+        root,
+        ["ls-files", "-z", "--cached", "--full-name"],
+        env,
+        MAX_GIT_STDOUT_BYTES,
+      ),
+    ]);
+    if (!parseToplevelStdout(root, toplevelStdout)) {
+      for (const path of members) unknown.add(path);
+      return;
+    }
+
+    const prepared = prepareLsFilesMatches(lsFilesStdout, repoRootMembers, rels);
+    if (prepared.failed) {
+      for (const path of members) unknown.add(path);
+      return;
+    }
+    if (prepared.needsFoldingConfig) {
+      const rules = await readGitFoldingConfigAsync(gitBinary, safeArgs, root, env);
+      if (
+        !finalizeFoldedMatches(prepared.entries, prepared.remaining, rules, prepared.repoTracked)
+      ) {
+        for (const path of members) unknown.add(path);
+        return;
+      }
+    }
+
+    for (const path of prepared.repoTracked) tracked.add(path);
+  });
 
   for (const path of tracked) unknown.delete(path);
   return { tracked, unknown, containsGitRepo };
