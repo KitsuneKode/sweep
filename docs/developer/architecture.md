@@ -1,5 +1,6 @@
 ---
 title: Architecture
+seoTitle: "sweep architecture: engines, planning, and guarded apply"
 description: Share one cleanup contract across engines and UI consumers.
 ---
 

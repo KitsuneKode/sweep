@@ -1,5 +1,6 @@
 ---
 title: Automation and streaming JSON
+seoTitle: "Automate sweep with JSON plans, streams, and CI"
 description: Consume progressive scan events and apply reviewed plans with explicit failure handling.
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Safety, trash and interruption
+seoTitle: "sweep safety model, protected files, and trash recovery"
 description: Understand what Sweep checks and where recovery has limits.
 ---
 

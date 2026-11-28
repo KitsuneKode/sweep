@@ -1,5 +1,6 @@
 ---
 title: Commands and saved plans
+seoTitle: "sweep commands and options reference"
 description: Use read-only commands first and apply an explicit reviewed plan.
 ---
 

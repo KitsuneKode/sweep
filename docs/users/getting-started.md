@@ -1,5 +1,6 @@
 ---
 title: Getting started
+seoTitle: "Install sweep and review your first cleanup"
 description: Install Sweep and complete your first read-only review.
 ---
 
@@ -108,17 +109,17 @@ For a visual review in an interactive terminal:
 sweep ui .
 ```
 
-The queue starts empty. The largest artifacts appear first. Choose **Queue safe
-items**, or use the checkboxes to pick individual artifacts. Enter opens an
-item's details; folder names change the view without changing your selection.
-Choose **Review queue**, check its paths and deletion mode, then confirm. Nothing
-is removed before confirmation. **Actions** (F2) exposes settings and shortcuts;
-you can complete the review with the mouse.
+The UI opens in **Projects view**, grouped by finished worktrees, idle
+projects, recent work, and unknown activity. The queue starts empty. Press
+Space on a project to queue its removable artifacts, or press Enter to open the
+project and choose individual artifacts. Press `i` only when you want every
+safe artifact in projects idle for 30 days or more.
 
-To remove only one artifact, open its details and choose **Review removal**.
-Other queued items stay queued. Watch the outcome rather than repeatedly
-confirming: cancellation stops remaining work and does not restore completed
-deletions. Read [Terminal UI](terminal-ui.md) for the complete interaction model.
+Press `c` to review the whole queue. Check its paths and deletion mode, then
+confirm. Nothing is removed before confirmation. To remove only one artifact,
+open it and use `x` or `d`; other queued items stay queued. Press `b` if you
+need the lower-level Full view with folders, ranges, filters, and patterns.
+Read [Terminal UI](terminal-ui.md) for the complete interaction model.
 
 ## Your first cleanup
 

@@ -1,5 +1,6 @@
 ---
 title: Benchmarks and distribution size
+seoTitle: "sweep benchmarks: Rust vs JS scans and package sizes"
 description: Read the measured workload, conditions and limits before comparing speed or memory.
 ---
 
@@ -15,11 +16,11 @@ Two repeats used a soft 64-descriptor limit and a sampled 512 MiB process-tree
 RSS watchdog. Both engines returned equal totals, with no unknown sizes or
 skipped directories. RSS includes host and children.
 
-| Workload                                                      | Rust time     | JS time         | Rust peak RSS | JS peak RSS |
-| ------------------------------------------------------------- | ------------- | --------------- | ------------- | ----------- |
-| 1 million files in one flat artifact, exact sizing            | 1.08 / 1.06 s | 9.10 / 7.84 s   | 45.6 MiB      | 131.6 MiB   |
-| Existing project tree: 609 artifacts, 30.18 GB apparent total | 0.96 / 0.80 s | 23.32 / 18.73 s | 69.9 MiB      | 379.4 MiB   |
-| One 200 GiB sparse file, exact sizing                         | 9.0 / 2.4 ms  | 41.6 / 30.7 ms  | 44.9 MiB      | 92.0 MiB    |
+| Workload                                                       | Rust time     | JS time         | Rust peak RSS | JS peak RSS |
+| -------------------------------------------------------------- | ------------- | --------------- | ------------- | ----------- |
+| 1 million files in one flat artifact, exact sizing             | 1.08 / 1.06 s | 9.10 / 7.84 s   | 45.6 MiB      | 131.6 MiB   |
+| Existing project tree: 609 artifacts, 30.18 GiB apparent total | 0.96 / 0.80 s | 23.32 / 18.73 s | 69.9 MiB      | 379.4 MiB   |
+| One 200 GiB sparse file, exact sizing                          | 9.0 / 2.4 ms  | 41.6 / 30.7 ms  | 44.9 MiB      | 92.0 MiB    |
 
 Sparse sizing verifies large counters and metadata; it does not read, allocate or
 delete 200 GiB of contents. The existing tree was scanned read-only after owned
@@ -43,14 +44,29 @@ They exclude terminal rendering and CLI startup.
 
 | Exact-sizing shape                                | Rust p50 / p99   | JS p50 / p99       |
 | ------------------------------------------------- | ---------------- | ------------------ |
-| 1,024 artifact projects                           | 21.90 / 30.69 ms | 167.38 / 386.03 ms |
+| 1,024 artifact projects, exact sizing             | 25.79 / 35.27 ms | 269.83 / 325.04 ms |
 | 20k files across directory groups in one artifact | 5.29 / 6.60 ms   | 193.97 / 225.18 ms |
 | 20k files in one flat artifact directory          | 19.16 / 23.12 ms | 139.71 / 166.56 ms |
 
 The recorded p99 is an empirical quantile on one host, not a production service
-objective. Storage, background load, tree shape and permissions change results.
+objective. The landing page quotes the separate non-exact scan-to-plan rows:
+Rust 26.41 ms p50 against JavaScript 262.81 ms p50 for the same 1,024-project
+wide tree. Exact sizing costs extra work in both engines, so those numbers are
+not interchangeable. Storage, background load, tree shape and permissions change results.
 The wide Rust stream produced about 11 ms p99 host event-loop delay;
 stream parsing/validation remains worth profiling separately from traversal.
+
+## Real-tree comparison with disk usage tools
+
+The landing-page race uses one real `~/Projects` tree from 2026-10-26: 64,742
+folders containing 4,182 artifacts on the same Linux x64 host with warm caches.
+Each command sized the same tree. `sweep scan --json` measured the whole sweep
+CLI run, while `gdu`, `dust`, and `du -s` ran their own CLIs. The medians were
+0.93 s for sweep, 1.05 s for gdu, 1.42 s for dust, and 3.81 s for `du -s`.
+This is a median-of-repeated-runs local comparison, not a cross-platform
+benchmark or a claim that the tools do the same job. gdu, dust, and du are
+disk-usage tools; sweep additionally identifies artifact kinds and emits a
+cleanup plan.
 
 ## Cleanup and UI responsiveness
 
@@ -67,7 +83,7 @@ The additional containment checks cost work compared with earlier runs. Apply
 and resource records precede the final host transport regression fixes; the
 scan table follows them. Earlier measurements retain their own hashes and dates.
 
-Million-entry deletion and physically allocated 200 GB removal remain unqualified.
+Million-entry deletion and physically allocated 200 GiB removal remain unqualified.
 The new 100k-file resource run passed eight checks with three rescans, FD limit
 64 and a sampled 512 MiB watchdog; peak host-plus-child RSS was 53.5 MiB Rust
 and 127.8 MiB JS. These observations do not prove leak absence or OOM immunity.
@@ -100,7 +116,7 @@ compression/package measurements above.
 
 The npm number excludes installed dependencies, optional native engine packages
 and an existing Node/Bun runtime. The standalone trades size for a self-contained
-runtime and UI. It should not be advertised as a 1 MB full application.
+runtime and UI. It should not be advertised as a 1 MiB full application.
 
 The final October 4 npm dry-run measured 510,101 compressed bytes and 2,241,220
 unpacked bytes, still six allowlisted files. Commander is bundled and omitted
@@ -113,7 +129,7 @@ continues to use raw checksummed assets. Extract a downloaded gzip archive befor
 running the binary, preserving its executable permissions on Unix.
 
 CLI preflight caps combined JS bundles at 4 MiB and rejects unexpected dist files.
-The docs content and future website dependencies stay outside package artifacts.
+The docs content and website dependencies stay outside package artifacts.
 Smaller npm delivery is the practical option when you already have the runtime;
 the standalone is convenient when you need a self-contained download.
 

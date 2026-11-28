@@ -1,5 +1,6 @@
 ---
 title: Configuration
+seoTitle: "Configure sweep patterns, ignores, and size limits"
 description: Use .sweeprc to choose matches, exclusions, depth and cleanup size limits.
 ---
 

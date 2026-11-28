@@ -120,11 +120,12 @@ export function docJsonLd(
   title: string,
   description: string,
   crumbs: { name: string; path: string }[],
+  collection = false,
 ) {
   return (siteUrl: string, canonical: string): object[] => [
     {
       "@context": "https://schema.org",
-      "@type": "TechArticle",
+      "@type": collection ? "CollectionPage" : "TechArticle",
       headline: title,
       description,
       url: canonical,

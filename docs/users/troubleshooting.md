@@ -1,5 +1,6 @@
 ---
 title: Troubleshooting
+seoTitle: "Troubleshoot sweep scans, engines, and cleanup results"
 description: Start from the error you see and recover without guessing what was deleted.
 ---
 

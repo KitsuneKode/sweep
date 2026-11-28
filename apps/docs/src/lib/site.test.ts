@@ -75,6 +75,15 @@ describe("public documentation boundaries", () => {
       `${site}/docs`,
       `${site}/docs/users/safety`,
     ]);
+    const [collection] = docJsonLd(
+      "User guides",
+      "Guides",
+      [],
+      true,
+    )(site, `${site}/docs/users`) as {
+      "@type": string;
+    }[];
+    expect(collection!["@type"]).toBe("CollectionPage");
   });
   test("sitemap deduplicates routes and escapes XML", () => {
     const xml = sitemap(["/", "/docs", "/docs", "/docs?a=1&b=2"], "https://docs.example.org");

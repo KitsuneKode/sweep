@@ -30,16 +30,29 @@ export const Route = createFileRoute("/docs/$")({
       path: page.path,
       url: page.url,
       title: page.data.title ?? DEFAULT_TITLE,
+      seoTitle: (page.data as { seoTitle?: string }).seoTitle,
       description: page.data.description ?? "Sweep documentation",
+      collection: segments.length <= 1,
       crumbs,
     };
   },
   head: ({ loaderData }) =>
     loaderData
-      ? pageHead(loaderData.title, loaderData.description, loaderData.url, __DOCS_SITE_URL__, {
-          type: "article",
-          jsonLd: docJsonLd(loaderData.title, loaderData.description, loaderData.crumbs),
-        })
+      ? pageHead(
+          loaderData.seoTitle ?? loaderData.title,
+          loaderData.description,
+          loaderData.url,
+          __DOCS_SITE_URL__,
+          {
+            type: "article",
+            jsonLd: docJsonLd(
+              loaderData.title,
+              loaderData.description,
+              loaderData.crumbs,
+              loaderData.collection,
+            ),
+          },
+        )
       : pageHead("Page not found", "This documentation page does not exist.", "/docs", undefined),
   component: Page,
 });

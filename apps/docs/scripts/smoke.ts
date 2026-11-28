@@ -57,6 +57,13 @@ for (const path of pagePaths) {
   const response = await app.fetch(new Request(`http://localhost${path}`));
   assert.equal(response.status, 200, `${path}: SSR route failed`);
 }
+
+const vercel = JSON.parse(
+  await readFile(fileURLToPath(new URL("../vercel.json", import.meta.url)), "utf8"),
+) as {
+  trailingSlash?: boolean;
+};
+assert.equal(vercel.trailingSlash, false, "Vercel must canonicalize trailing slashes off");
 const query = await app.fetch(new Request("http://localhost/api/search?query=safety"));
 assert.equal(query.status, 200);
 const results = (await query.json()) as { url: string }[];

@@ -1,5 +1,6 @@
 ---
 title: Platforms and large trees
+seoTitle: "sweep platforms, runtimes, and download verification"
 description: Choose an engine and understand runtime, memory and filesystem limits.
 ---
 
