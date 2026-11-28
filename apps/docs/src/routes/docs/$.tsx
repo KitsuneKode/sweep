@@ -1,5 +1,6 @@
 import { use } from "react";
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import { docs, source } from "../../lib/source";
@@ -48,14 +49,16 @@ function Page() {
   const { toc } = use(content.load());
   const Body = content.body;
   return (
-    <DocsLayout {...layoutOptions} tree={source.getPageTree()}>
-      <DocsPage id="main-content" tabIndex={-1} toc={toc}>
-        <DocsTitle>{data.title}</DocsTitle>
-        <DocsDescription>{data.description}</DocsDescription>
-        <DocsBody>
-          <Body components={mdxComponents(data.path)} />
-        </DocsBody>
-      </DocsPage>
-    </DocsLayout>
+    <RootProvider>
+      <DocsLayout {...layoutOptions} tree={source.getPageTree()}>
+        <DocsPage id="main-content" tabIndex={-1} toc={toc}>
+          <DocsTitle>{data.title}</DocsTitle>
+          <DocsDescription>{data.description}</DocsDescription>
+          <DocsBody>
+            <Body components={mdxComponents(data.path)} />
+          </DocsBody>
+        </DocsPage>
+      </DocsLayout>
+    </RootProvider>
   );
 }

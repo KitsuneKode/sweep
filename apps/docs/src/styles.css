@@ -561,6 +561,7 @@ body {
 .site-nav a,
 .site-header-actions > a:not(.site-install-link) {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   min-block-size: 2.5rem;
   padding-inline: 0.75rem;
@@ -761,5 +762,40 @@ body {
   .site-footer-bottom {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+.site-theme-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.site-theme-switch:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.site-theme-icon {
+  position: absolute;
+  inline-size: 1rem;
+  block-size: 1rem;
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
+}
+.site-theme-icon-light,
+.dark .site-theme-icon-dark {
+  opacity: 0;
+  transform: scale(0.75) rotate(-30deg);
+}
+.dark .site-theme-icon-light {
+  opacity: 1;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-theme-icon {
+    transition: none;
   }
 }

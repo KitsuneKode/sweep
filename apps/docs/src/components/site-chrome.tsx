@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ThemeSwitch } from "fumadocs-ui/layouts/shared/slots/theme-switch";
-import { Menu, X } from "lucide-react";
+import { Menu, Moon, Sun, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 export function SweepWordmark({ className = "" }: { className?: string }) {
@@ -31,6 +30,32 @@ function PrimaryLinks({ onNavigate }: { onNavigate?: () => void }) {
         Benchmarks
       </Link>
     </>
+  );
+}
+
+function SiteThemeSwitch() {
+  function toggleTheme() {
+    const root = document.documentElement;
+    const dark = !root.classList.contains("dark");
+    root.classList.toggle("dark", dark);
+    root.classList.toggle("light", !dark);
+    root.style.colorScheme = dark ? "dark" : "light";
+    try {
+      localStorage.setItem("sweep-theme", dark ? "dark" : "light");
+    } catch {
+      // Private browsing can reject localStorage; the class still applies now.
+    }
+  }
+  return (
+    <button
+      type="button"
+      className="site-theme-switch"
+      aria-label="Toggle dark theme"
+      onClick={toggleTheme}
+    >
+      <Sun className="site-theme-icon site-theme-icon-light" aria-hidden="true" />
+      <Moon className="site-theme-icon site-theme-icon-dark" aria-hidden="true" />
+    </button>
   );
 }
 
@@ -71,7 +96,7 @@ export function SiteHeader() {
           >
             {menuOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
           </button>
-          <ThemeSwitch className="site-theme-switch" />
+          <SiteThemeSwitch />
           <a href="https://github.com/KitsuneKode/sweep">GitHub</a>
           <Link
             to="/docs/$"
