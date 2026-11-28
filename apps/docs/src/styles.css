@@ -408,6 +408,8 @@ html.transitioning *::after {
   display: grid;
   gap: 0.75rem;
   justify-items: center;
+  /* A fixed box: suggestions that arrive later add rows, never width. */
+  inline-size: min(100%, 40rem);
 }
 .nf-next > p:not(.nf-links) {
   margin-block-start: 0.75rem;
