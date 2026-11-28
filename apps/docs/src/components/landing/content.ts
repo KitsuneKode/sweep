@@ -74,6 +74,57 @@ export function formatBytes(bytes: number): string {
   return formatBinaryBytes(bytes);
 }
 
+export type RebuildCost = "cache" | "install" | "build" | "custom";
+
+export interface FixtureArtifact {
+  path: string;
+  kind: string;
+  bytes: number;
+  cost: RebuildCost;
+}
+
+export interface StorageSegment {
+  cost: RebuildCost;
+  label: string;
+  bytes: number;
+  color: string;
+}
+
+export const LANDING_SCAN_FIXTURE = (() => {
+  const artifacts: FixtureArtifact[] = [
+    { path: "engine/target", kind: "target", bytes: 2469606195, cost: "build" },
+    { path: "web/node_modules", kind: "node_modules", bytes: 948643840, cost: "install" },
+    { path: "web/.next", kind: ".next", bytes: 668729344, cost: "cache" },
+    { path: "api/node_modules", kind: "node_modules", bytes: 432013312, cost: "install" },
+    { path: "web/.turbo", kind: ".turbo", bytes: 42991616, cost: "cache" },
+  ];
+  const totalBytes = artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0);
+  const costMeta: [RebuildCost, string, string][] = [
+    ["cache", "Comes back on its own", "#55d7be"],
+    ["install", "Reinstalls from lockfile", "#ad9efd"],
+    ["build", "Rebuilds next compile", "#fb984a"],
+    ["custom", "Check first", "#ea85d3"],
+  ];
+  const segments = costMeta.map(([cost, label, color]) => ({
+    cost,
+    label,
+    color,
+    bytes: artifacts
+      .filter((artifact) => artifact.cost === cost)
+      .reduce((sum, artifact) => sum + artifact.bytes, 0),
+  }));
+  const installAndBuildBytes = segments
+    .filter((segment) => segment.cost === "install" || segment.cost === "build")
+    .reduce((sum, segment) => sum + segment.bytes, 0);
+  return {
+    artifacts,
+    segments,
+    totalBytes,
+    installAndBuildBytes,
+    candidateCount: artifacts.length,
+  };
+})();
+
 export function formatBinaryBytes(bytes: number): string {
   if (bytes <= 0) return "0 B";
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -236,14 +287,33 @@ export const KEY_GROUPS: { group: string; rows: [string, string][] }[] = [
 ];
 
 /** From README.md "Install". */
-export const INSTALL: { id: string; label: string; command: string }[] = [
-  { id: "npm", label: "npm", command: "npm install -g @kitsunekode/sweep" },
-  { id: "bun", label: "bun", command: "bun add -g @kitsunekode/sweep" },
+export const INSTALL: { id: string; label: string; command: string; badge?: string }[] = [
+  {
+    id: "npm",
+    label: "npm",
+    command: "npm install -g @kitsunekode/sweep",
+    badge: "Node.js 22.12+",
+  },
+  { id: "bun", label: "Bun", command: "bun add -g @kitsunekode/sweep" },
   { id: "brew", label: "Homebrew", command: "brew install kitsunekode/tap/sweep" },
   {
-    id: "binary",
-    label: "Binary",
+    id: "scoop",
+    label: "Scoop",
+    command:
+      "scoop bucket add kitsunekode https://github.com/KitsuneKode/scoop-bucket; scoop install sweep",
+    badge: "0.5.4+",
+  },
+  {
+    id: "shell",
+    label: "Linux/macOS",
     command: "curl -fsSL https://raw.githubusercontent.com/KitsuneKode/sweep/main/install.sh | sh",
+    badge: "0.5.4+",
+  },
+  {
+    id: "powershell",
+    label: "Windows",
+    command: "irm https://raw.githubusercontent.com/KitsuneKode/sweep/main/install.ps1 | iex",
+    badge: "0.5.4+",
   },
 ];
 
