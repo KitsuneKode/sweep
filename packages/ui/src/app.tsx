@@ -72,7 +72,13 @@ import {
 } from "./presentation.js";
 import { rebuildSummary } from "./project-details.js";
 import type { Project } from "./projects.js";
-import { captureReviewedApply } from "./reviewed-apply.js";
+import {
+  amendReviewedApplyMode,
+  captureReviewedApplyBinding,
+  validateReviewedApplyBinding,
+  type ReviewedApplyBinding,
+  type ReviewedApplyContext,
+} from "./reviewed-apply.js";
 import { buildDisplayRows } from "./rows.js";
 import { noteCtrlCHandled, registerUiApplyCancellation } from "./runtime.js";
 import {
@@ -212,6 +218,7 @@ export function SweepApp({
   const [pendingApply, setPendingApplyState] = useState(false);
   const [reviewedApply, setReviewedApply] = useState<ScanPlan | null>(null);
   const reviewedApplyRef = useRef<ScanPlan | null>(null);
+  const reviewedBindingRef = useRef<ReviewedApplyBinding | null>(null);
   const [sizeLimitOverridden, setSizeLimitOverridden] = useState(false);
   const sizeLimitOverrideRef = useRef(false);
   const [reviewedOutsideView, setReviewedOutsideView] = useState(0);
@@ -287,6 +294,38 @@ export function SweepApp({
   // Commit arms it; dismissal always remains available during a slow frame.
   const confirmReadyRef = useRef(false);
 
+  // These are read only when a confirmation opens or confirms, after every
+  // hook below has initialized. Function declarations therefore deliberately
+  // close over the live refs rather than capturing a render-time snapshot.
+  function currentReviewContext(): ReviewedApplyContext {
+    return {
+      scanGeneration: scanGenerationRef.current,
+      engine: activeEngineRef.current,
+      applyPolicy: scan?.applyPolicy,
+      dryRun: Boolean(dryRun),
+      trash: trashModeRef.current,
+      overrideSizeLimit: sizeLimitOverrideRef.current,
+    };
+  }
+
+  function amendCurrentReviewMode(): void {
+    const binding = reviewedBindingRef.current;
+    if (!binding) return;
+    reviewedBindingRef.current = amendReviewedApplyMode(binding, {
+      trash: trashModeRef.current,
+      overrideSizeLimit: sizeLimitOverrideRef.current,
+    });
+  }
+
+  function validateCurrentReviewedApply(): boolean {
+    const binding = reviewedBindingRef.current;
+    if (!binding) return false;
+    const problem = validateReviewedApplyBinding(binding, readFreshState(), currentReviewContext());
+    if (!problem) return true;
+    setNotice(problem, "warning");
+    return false;
+  }
+
   const stateRef = useRef(state);
   // The measured artifact-pane height, reported by the list's layout event.
   // Pageup/pagedown step real pages once known; the estimate below seeds it.
@@ -344,23 +383,26 @@ export function SweepApp({
       setSizeLimitOverridden(false);
       try {
         const fresh = readFreshState();
-        const captured = captureReviewedApply(
+        const captured = captureReviewedApplyBinding(
           plan,
           fresh,
           pendingSingleIdRef.current !== null
             ? [pendingSingleIdRef.current]
             : (pendingScopeRef.current?.ids ?? fresh.selectedIds),
+          currentReviewContext(),
         );
-        reviewedApplyRef.current = captured;
-        setReviewedApply(captured);
+        reviewedBindingRef.current = captured;
+        reviewedApplyRef.current = captured.plan;
+        setReviewedApply(captured.plan);
         const visibleIds = new Set(getVisibleCandidates(fresh).map((candidate) => candidate.id));
         setReviewedOutsideView(
-          captured.candidates.filter((candidate) => !visibleIds.has(candidate.id)).length,
+          captured.plan.candidates.filter((candidate) => !visibleIds.has(candidate.id)).length,
         );
       } catch (error) {
         closeModal("confirm");
         setPendingSingleId(null);
         pendingScopeRef.current = null;
+        reviewedBindingRef.current = null;
         setNotice(sanitizeTerminalText(error instanceof Error ? error.message : String(error)));
         return false;
       }
@@ -372,6 +414,7 @@ export function SweepApp({
       setPendingSingleId(null);
       pendingScopeRef.current = null;
       reviewedApplyRef.current = null;
+      reviewedBindingRef.current = null;
       setReviewedApply(null);
       setReviewedOutsideView(0);
       sizeLimitOverrideRef.current = false;
@@ -395,17 +438,25 @@ export function SweepApp({
     setApplyingState(verb);
   };
 
-  const { activeEngine, scanStartRef, scanDurations, requestRescan, toggleEngine, abortScan } =
-    useLiveScan({
-      scan,
-      initiallyScanning,
-      engine,
-      scanningNow: state.scanning,
-      dispatch,
-      readFreshState,
-      setScanError,
-      setNotice,
-    });
+  const {
+    activeEngine,
+    activeEngineRef,
+    scanGenerationRef,
+    scanStartRef,
+    scanDurations,
+    requestRescan,
+    toggleEngine,
+    abortScan,
+  } = useLiveScan({
+    scan,
+    initiallyScanning,
+    engine,
+    scanningNow: state.scanning,
+    dispatch,
+    readFreshState,
+    setScanError,
+    setNotice,
+  });
 
   // The terminal's own background, asked once: the canvas adopts it (colour,
   // opacity) and every tint is mixed from it. Unanswered, the brand canvas stays.
@@ -579,6 +630,7 @@ export function SweepApp({
   const trashModeRef = useRef(Boolean(trash));
   const toggleTrash = useCallback(() => {
     trashModeRef.current = !trashModeRef.current;
+    amendCurrentReviewMode();
     setTrashMode(trashModeRef.current);
   }, []);
 
@@ -600,6 +652,7 @@ export function SweepApp({
       return;
     }
     sizeLimitOverrideRef.current = !sizeLimitOverrideRef.current;
+    amendCurrentReviewMode();
     setSizeLimitOverridden(sizeLimitOverrideRef.current);
   };
 
@@ -738,6 +791,7 @@ export function SweepApp({
   const applyPlan = useCallback(() => {
     const fresh = readFreshState();
     if (fresh.scanning || fresh.scanIncomplete) return;
+    if (!validateCurrentReviewedApply()) return;
     const selectedPlan = reviewedApplyRef.current;
     if (!selectedPlan || pendingSingleIdRef.current !== null) return;
     if (selectedPlan.selectedCandidateIds.length === 0) return;
@@ -853,6 +907,7 @@ export function SweepApp({
     const id = pendingSingleIdRef.current;
     setPendingSingleId(null);
     if (!id) return;
+    if (!validateCurrentReviewedApply()) return;
     flushSync();
     const candidate = stateRef.current.candidates.find((c) => c.id === id);
     if (!candidate) {
@@ -1491,6 +1546,29 @@ export function SweepApp({
       (pendingSingleId === null || state.candidates.some((c) => c.id === pendingSingleId));
   }, [pendingApply, pendingSingleId, state.candidates]);
 
+  // A confirmation is a live epoch, not a static modal. If a streamed batch,
+  // rescan, queue/config mutation or backend flip reaches state after capture,
+  // close it immediately instead of letting stale names remain reviewable.
+  useEffect(() => {
+    if (!pendingApply || !reviewedApply) return;
+    const binding = reviewedBindingRef.current;
+    if (!binding) return;
+    const problem = validateReviewedApplyBinding(binding, state, currentReviewContext());
+    if (problem) {
+      setNotice(problem, "warning");
+      setPendingApply(false);
+    }
+  }, [
+    pendingApply,
+    reviewedApply,
+    state,
+    plan,
+    activeEngine,
+    dryRun,
+    trashMode,
+    sizeLimitOverridden,
+  ]);
+
   // The sidebar unmounts under a narrow terminal; focus must not survive
   // into a pane that no longer exists - the keymap does the same reconcile
   // for the pre-effect window.
@@ -1984,6 +2062,7 @@ export function SweepApp({
               tokens={tokens}
               disk={disk}
               selectedCount={reviewedApply?.selectedCandidateIds.length ?? 0}
+              blockedCount={reviewedBindingRef.current?.blockedCount ?? 0}
               outsideViewCount={pendingScopeRef.current ? 0 : reviewedOutsideView}
               {...(pendingScopeRef.current
                 ? {
