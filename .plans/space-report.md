@@ -2307,7 +2307,7 @@ host retention):
      `/Users/Shared`, and `FOLDERID_Public` contribute zero paths, zero
      progress `currentDir` entries, zero subgroups, and zero actions.
 3. **Closed allowlist-driven redacted transport (`--redact`) across every dispatch sink:**
-   Extends [docs/users/privacy.md](../docs/users/privacy.md) using **typed
+   Extends [docs/users/privacy.md](../docs/users/safety.md#local-data-and-privacy) using **typed
    field allowlisting and closed static message templates** (never brittle
    post-hoc regex replacement). Every output and dispatch sink (CLI `--json`,
    CLI `--json-stream` NDJSON, CLI human stdout, CLI stderr, TUI `SpaceView`,
