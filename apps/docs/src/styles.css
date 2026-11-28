@@ -581,11 +581,31 @@ body {
   align-items: center;
   gap: 0.375rem;
 }
-.site-theme-switch {
+.site-theme-switch,
+.site-menu-button {
   min-inline-size: 2.5rem;
   min-block-size: 2.5rem;
   border-radius: 999px;
   color: var(--text-soft);
+}
+.site-menu-button {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.site-menu-button:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.site-menu-button svg {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+.site-mobile-nav {
+  display: none;
 }
 .site-install-link {
   display: inline-flex;
@@ -678,18 +698,37 @@ body {
 }
 @media (max-width: 760px) {
   .site-header-inner {
-    flex-wrap: wrap;
-    gap: 0.25rem 0.75rem;
+    flex-wrap: nowrap;
+    gap: 0.5rem;
     padding-block: 0.5rem;
   }
   .site-nav {
-    order: 3;
-    inline-size: 100%;
-    margin-inline-start: 0;
+    display: none;
   }
-  .site-nav a {
-    min-block-size: 2.25rem;
-    padding-inline: 0.625rem;
+  .site-menu-button {
+    display: inline-flex;
+  }
+  .site-mobile-nav {
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.5rem clamp(1rem, 0.4rem + 2.6vw, 2.5rem) 0.75rem;
+    border-block-start: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .site-mobile-nav a {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    padding-inline: 0.75rem;
+    border-radius: 10px;
+    color: var(--text-soft);
+    font-size: 0.9375rem;
+    font-weight: 560;
+    text-decoration: none;
+  }
+  .site-mobile-nav a:hover {
+    background: var(--hover-bg);
+    color: var(--text);
   }
   .site-header-actions {
     margin-inline-start: auto;
@@ -702,8 +741,15 @@ body {
   }
 }
 @media (max-width: 420px) {
+  .site-header-inner {
+    gap: 0.375rem;
+    padding-inline: 0.75rem;
+  }
   .site-wordmark {
     font-size: 1rem;
+  }
+  .site-header-actions {
+    gap: 0.25rem;
   }
   .site-install-link {
     min-block-size: 2.25rem;

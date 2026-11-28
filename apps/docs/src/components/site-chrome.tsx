@@ -1,5 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ThemeSwitch } from "fumadocs-ui/layouts/shared/slots/theme-switch";
+import { Menu, X } from "lucide-react";
+import { useEffect, useState } from "react";
 
 export function SweepWordmark({ className = "" }: { className?: string }) {
   return (
@@ -10,26 +12,62 @@ export function SweepWordmark({ className = "" }: { className?: string }) {
   );
 }
 
+function PrimaryLinks({ onNavigate }: { onNavigate?: () => void }) {
+  return (
+    <>
+      <Link to="/docs/$" params={{ _splat: "users/getting-started" }} onClick={onNavigate}>
+        Docs
+      </Link>
+      <Link to="/docs/$" params={{ _splat: "users/safety" }} onClick={onNavigate}>
+        Safety
+      </Link>
+      <Link to="/docs/$" params={{ _splat: "users/automation" }} onClick={onNavigate}>
+        Automation
+      </Link>
+      <Link to="/docs/$" params={{ _splat: "developer/benchmarks" }} onClick={onNavigate}>
+        Benchmarks
+      </Link>
+    </>
+  );
+}
+
 export function SiteHeader() {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    const desktop = matchMedia("(min-width: 761px)");
+    desktop.addEventListener("change", close);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      desktop.removeEventListener("change", close);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const closeMenu = () => setMenuOpen(false);
   return (
     <header className="site-header">
       <div className="site-header-inner">
         <SweepWordmark />
         <nav className="site-nav" aria-label="Primary">
-          <Link to="/docs/$" params={{ _splat: "users/getting-started" }}>
-            Docs
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "users/safety" }}>
-            Safety
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "users/automation" }}>
-            Automation
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "developer/benchmarks" }}>
-            Benchmarks
-          </Link>
+          <PrimaryLinks />
         </nav>
         <div className="site-header-actions">
+          <button
+            type="button"
+            className="site-menu-button"
+            aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+            aria-expanded={menuOpen}
+            aria-controls="site-mobile-nav"
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            {menuOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+          </button>
           <ThemeSwitch className="site-theme-switch" />
           <a href="https://github.com/KitsuneKode/sweep">GitHub</a>
           <Link
@@ -41,6 +79,11 @@ export function SiteHeader() {
           </Link>
         </div>
       </div>
+      {menuOpen ? (
+        <nav id="site-mobile-nav" className="site-mobile-nav" aria-label="Primary mobile">
+          <PrimaryLinks onNavigate={closeMenu} />
+        </nav>
+      ) : null}
     </header>
   );
 }
