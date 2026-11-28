@@ -1508,6 +1508,10 @@ body:has(.sw) {
   gap: 1rem;
   min-block-size: 2.75rem;
 }
+.sw-keylist li > :first-child {
+  flex: 1 0 auto;
+  max-inline-size: 60%;
+}
 /* Alternate rows step in tone so the eye tracks across without rules. */
 .sw-keylist li:nth-child(odd) {
   margin-inline: -0.75rem;

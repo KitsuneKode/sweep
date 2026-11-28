@@ -813,7 +813,7 @@ function Keys() {
 }
 
 /** "↑ ↓ or j k" → keycaps for keys, plain text for words like "or". */
-const KEY_TOKEN = /^(?:[↑↓/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Ctrl[-+].+)$/;
+const KEY_TOKEN = /^(?:[↑↓←→/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Home|End|PageUp|PageDown|Ctrl\+.+)$/;
 function KeyCombo({ keys }: { keys: string }) {
   return (
     <span className="sw-combo">
