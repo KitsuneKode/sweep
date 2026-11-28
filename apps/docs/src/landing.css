@@ -20,23 +20,23 @@
     .sw-report,
     .sw-auto-panel pre
   ) {
-  --bg: oklch(15.5% 0.012 128);
-  --bg-raise: oklch(18.5% 0.013 128);
-  --bg-raise-2: oklch(22% 0.015 128);
-  --bg-sunk: oklch(12.5% 0.01 128);
-  --line: oklch(100% 0 none / 0.085);
-  --line-strong: oklch(100% 0 none / 0.16);
-  --text: oklch(94% 0.012 100);
-  --text-soft: oklch(78% 0.014 108);
-  --text-faint: oklch(64% 0.014 112);
-  --signal: oklch(91% 0.19 122);
-  --signal-ink: oklch(20% 0.045 125);
+  --bg: #0a0b0c;
+  --bg-raise: #1b1c1f;
+  --bg-raise-2: #26282e;
+  --bg-sunk: #111113;
+  --line: #2e3036;
+  --line-strong: #ffffff24;
+  --text: #f7f7f8;
+  --text-soft: #d2d3d8;
+  --text-faint: #9496a0;
+  --signal: #60a5fa;
+  --signal-ink: #0a0b0c;
   --signal-soft: color-mix(in oklch, var(--signal) 14%, transparent);
-  --paper: oklch(96% 0.012 95);
-  --paper-ink: oklch(22% 0.01 100);
-  --caution: oklch(84% 0.13 82);
-  --danger: oklch(74% 0.15 32);
-  --blocked: oklch(64% 0.02 240);
+  --paper: #f7f7f8;
+  --paper-ink: #111214;
+  --caution: #eec154;
+  --danger: #fc6e6a;
+  --blocked: #9aa0ac;
 
   /* shadcn / Fluid Functionalism tokens, remapped to this palette. */
   --background: var(--bg-raise);
@@ -47,21 +47,21 @@
   --accent-foreground: var(--text);
   --border: var(--line-strong);
   --focus-ring: var(--signal);
-  --hover: oklch(100% 0 none / 0.06);
-  --active: oklch(100% 0 none / 0.1);
+  --hover: #ffffff0f;
+  --active: #ffffff1a;
   --selected: var(--bg-raise-2);
-  --tint: oklch(100% 0 none / 0.08);
-  --tint-hover: oklch(100% 0 none / 0.065);
+  --tint: #ffffff14;
+  --tint-hover: #ffffff11;
   --surface-1: var(--bg-raise);
   --surface-2: var(--bg-raise-2);
-  --surface-3: oklch(26% 0.016 128);
-  --surface-4: oklch(28% 0.016 128);
-  --shadow-color: oklch(0% 0 none / 0.45);
+  --surface-3: #2e3036;
+  --surface-4: #34363d;
+  --shadow-color: #00000073;
 }
 .sw {
-  --font-display: "Bricolage Grotesque Variable", "Hanken Grotesk Variable", sans-serif;
-  --font-text: "Hanken Grotesk Variable", system-ui, sans-serif;
-  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
+  --font-display: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-text: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Fluid steps; every max is at most 2.5x its min. */
   --step-small: clamp(0.875rem, 0.85rem + 0.1vw, 0.9375rem);
@@ -117,23 +117,23 @@
  * looks on a desk, so the product pictures read the same in both themes.
  */
 :root.light .sw {
-  --bg: oklch(97.6% 0.006 100);
-  --bg-raise: oklch(99.3% 0.003 100);
-  --bg-raise-2: oklch(94.6% 0.008 105);
-  --bg-sunk: oklch(94.8% 0.008 100);
-  --line: oklch(19% 0.012 128 / 0.1);
-  --line-strong: oklch(19% 0.012 128 / 0.18);
-  --text: oklch(19% 0.012 128);
-  --text-soft: oklch(37% 0.014 120);
-  --text-faint: oklch(47% 0.014 118);
-  --signal: oklch(43% 0.115 128);
-  --signal-ink: oklch(97.5% 0.03 118);
+  --bg: #fafafa;
+  --bg-raise: #ffffff;
+  --bg-raise-2: #eceef2;
+  --bg-sunk: #eff0f3;
+  --line: #1112141a;
+  --line-strong: #1112142e;
+  --text: #111214;
+  --text-soft: #32343a;
+  --text-faint: #575a65;
+  --signal: #1d4ed8;
+  --signal-ink: #ffffff;
   --signal-soft: color-mix(in oklch, var(--signal) 12%, transparent);
-  --paper: oklch(99.6% 0.004 95);
-  --paper-ink: oklch(22% 0.01 100);
-  --caution: oklch(50% 0.12 70);
-  --danger: oklch(50% 0.17 32);
-  --blocked: oklch(48% 0.03 240);
+  --paper: #ffffff;
+  --paper-ink: #111214;
+  --caution: #775801;
+  --danger: #a92229;
+  --blocked: #525763;
 
   --background: var(--bg-raise);
   --foreground: var(--text);
@@ -143,16 +143,16 @@
   --accent-foreground: var(--text);
   --border: var(--line-strong);
   --focus-ring: var(--signal);
-  --hover: oklch(19% 0.012 128 / 0.05);
-  --active: oklch(19% 0.012 128 / 0.09);
+  --hover: #1112140d;
+  --active: #11121417;
   --selected: var(--bg-raise-2);
-  --tint: oklch(19% 0.012 128 / 0.06);
-  --tint-hover: oklch(19% 0.012 128 / 0.05);
+  --tint: #1112140f;
+  --tint-hover: #1112140d;
   --surface-1: var(--bg-raise);
   --surface-2: var(--bg-raise-2);
-  --surface-3: oklch(92% 0.01 110);
-  --surface-4: oklch(90% 0.01 110);
-  --shadow-color: oklch(30% 0.02 120 / 0.16);
+  --surface-3: #e8eaef;
+  --surface-4: #dfe1e6;
+  --shadow-color: #11121429;
 
   color-scheme: light;
 }
@@ -698,7 +698,7 @@ body:has(.sw) {
   margin-block: 1rem 0.45rem;
   margin-inline: 1rem;
   border-radius: 2px;
-  background: oklch(100% 0 none / 0.08);
+  background: #ffffff14;
   overflow: clip;
 }
 .qd-meter-fill {

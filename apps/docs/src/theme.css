@@ -1,65 +1,161 @@
 /*
- * Sweep theme for Fumadocs, matching the home page: warm olive-black with a
- * chartreuse signal in dark mode, and a paper variant in light mode where the
- * signal deepens to olive so links and focus keep AA contrast on white.
+ * Direction C+ (refined Clove) web theme. The semantic hex values mirror the
+ * terminal token set; apps/docs/src/lib/theme-tokens.test.ts verifies AA
+ * contrast for every text, risk, rebuild-cost, and disk-category color.
  */
 @theme {
-  --color-fd-background: oklch(97.6% 0.006 100);
-  --color-fd-foreground: oklch(19% 0.012 128);
-  --color-fd-muted: oklch(94.5% 0.008 100);
-  --color-fd-muted-foreground: oklch(43% 0.014 120);
-  --color-fd-popover: oklch(99% 0.004 100);
-  --color-fd-popover-foreground: oklch(19% 0.012 128);
-  --color-fd-card: oklch(95.6% 0.008 100);
-  --color-fd-card-foreground: oklch(19% 0.012 128);
-  --color-fd-border: oklch(19% 0.012 128 / 0.12);
-  --color-fd-primary: oklch(42% 0.11 128);
-  --color-fd-primary-foreground: oklch(97% 0.03 120);
-  --color-fd-secondary: oklch(93% 0.01 110);
-  --color-fd-secondary-foreground: oklch(19% 0.012 128);
-  --color-fd-accent: oklch(90% 0.07 122 / 0.55);
-  --color-fd-accent-foreground: oklch(19% 0.012 128);
-  --color-fd-ring: oklch(55% 0.13 125);
-  --color-fd-overlay: oklch(0% 0 none / 0.2);
-}
+  --color-fd-background: #fafafa;
+  --color-fd-foreground: #111214;
+  --color-fd-muted: #eff0f3;
+  --color-fd-muted-foreground: #4b4e57;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #111214;
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #111214;
+  --color-fd-border: #11121424;
+  --color-fd-primary: #1d4ed8;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-secondary: #e8eaef;
+  --color-fd-secondary-foreground: #111214;
+  --color-fd-accent: #d6e4fd;
+  --color-fd-accent-foreground: #111214;
+  --color-fd-ring: #1d4ed8;
+  --color-fd-overlay: #11121455;
 
-.dark {
-  --color-fd-background: oklch(15.5% 0.012 128);
-  --color-fd-foreground: oklch(94% 0.012 100);
-  --color-fd-muted: oklch(19.5% 0.013 128);
-  --color-fd-muted-foreground: oklch(76% 0.014 110);
-  --color-fd-popover: oklch(18.5% 0.013 128);
-  --color-fd-popover-foreground: oklch(94% 0.012 100);
-  --color-fd-card: oklch(18% 0.013 128);
-  --color-fd-card-foreground: oklch(94% 0.012 100);
-  --color-fd-border: oklch(100% 0 none / 0.1);
-  --color-fd-primary: oklch(91% 0.19 122);
-  --color-fd-primary-foreground: oklch(20% 0.045 125);
-  --color-fd-secondary: oklch(21% 0.015 128);
-  --color-fd-secondary-foreground: oklch(94% 0.012 100);
-  --color-fd-accent: oklch(91% 0.19 122 / 0.12);
-  --color-fd-accent-foreground: oklch(94% 0.012 100);
-  --color-fd-ring: oklch(91% 0.19 122);
-  --color-fd-overlay: oklch(0% 0 none / 0.45);
-}
-
-.dark #nd-sidebar {
-  --color-fd-muted: oklch(21% 0.014 128);
-  --color-fd-secondary: oklch(22.5% 0.015 128);
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
 @theme static {
-  --color-fd-info: oklch(70% 0.12 240);
-  --color-fd-warning: oklch(80% 0.14 82);
-  --color-fd-error: oklch(68% 0.17 32);
-  --color-fd-success: oklch(72% 0.17 128);
-  --color-fd-idea: oklch(78% 0.15 100);
-  --color-fd-diff-remove: oklch(68% 0.17 32 / 0.12);
-  --color-fd-diff-remove-symbol: oklch(64% 0.19 32);
-  --color-fd-diff-add: oklch(72% 0.17 128 / 0.12);
-  --color-fd-diff-add-symbol: oklch(64% 0.17 128);
+  --color-fd-info: #046372;
+  --color-fd-warning: #775801;
+  --color-fd-error: #a92229;
+  --color-fd-success: #036a34;
+  --color-fd-idea: #5a43a4;
+  --color-fd-diff-remove: #a922291f;
+  --color-fd-diff-remove-symbol: #a92229;
+  --color-fd-diff-add: #036a341f;
+  --color-fd-diff-add-symbol: #036a34;
+}
 
-  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
-  --font-display: "Bricolage Grotesque Variable", "Hanken Grotesk Variable", sans-serif;
+:root {
+  color-scheme: light;
+  --bg: #fafafa;
+  --surface-canvas: #eff0f3;
+  --surface-card: #ffffff;
+  --surface-raised: #eceef2;
+  --surface-inset: #f2f3f5;
+  --canvas-dot: #1112141c;
+  --line: #dfe1e6;
+  --line-strong: #11121424;
+  --text: #111214;
+  --text-soft: #32343a;
+  --text-muted: #4b4e57;
+  --text-faint: #575a65;
+  --signal: #1d4ed8;
+  --signal-ink: #ffffff;
+  --focus-ring: #1d4ed8;
+  --safe: #036a34;
+  --caution: #775801;
+  --danger: #a92229;
+  --blocked: #525763;
+  --info: #046372;
+  --selection: #d6e4fd;
+  --selection-ink: #111214;
+  --hover-bg: #f1f2f5;
+  --control-bg: #e8eaef;
+  --meter-track: #e2e4ea;
+  --cost-cache: #026758;
+  --cost-install: #5a43a4;
+  --cost-build: #904701;
+  --cost-custom: #8a3379;
+  --disk-developer: #5a43a4;
+  --disk-apps: #00617f;
+  --disk-photos: #9c2c62;
+  --disk-videos: #7a3992;
+  --disk-music: #346620;
+  --disk-docs: #056569;
+  --disk-downloads: #5b6100;
+  --disk-system: #5a554e;
+  --disk-caches: #026758;
+  --disk-trash: #983803;
+  --disk-other: #7a5526;
+  --radius-card: 20px;
+  --radius-panel: 16px;
+  --radius-inner: 12px;
+  --shadow-card:
+    inset 0 1px 0 rgb(255 255 255 / 0.7), inset 0 0 0 1px rgb(17 18 20 / 0.08),
+    0 1px 2px rgb(17 18 20 / 0.05), 0 12px 32px rgb(17 18 20 / 0.08);
+}
+
+.dark {
+  color-scheme: dark;
+  --color-fd-background: #0a0b0c;
+  --color-fd-foreground: #f7f7f8;
+  --color-fd-muted: #16171a;
+  --color-fd-muted-foreground: #abacb5;
+  --color-fd-popover: #1b1c1f;
+  --color-fd-popover-foreground: #f7f7f8;
+  --color-fd-card: #1b1c1f;
+  --color-fd-card-foreground: #f7f7f8;
+  --color-fd-border: #ffffff24;
+  --color-fd-primary: #60a5fa;
+  --color-fd-primary-foreground: #0a0b0c;
+  --color-fd-secondary: #26282e;
+  --color-fd-secondary-foreground: #f7f7f8;
+  --color-fd-accent: #243652;
+  --color-fd-accent-foreground: #f7f7f8;
+  --color-fd-ring: #60a5fa;
+  --color-fd-overlay: #0a0b0ccc;
+
+  --bg: #0a0b0c;
+  --surface-canvas: #111113;
+  --surface-card: #1b1c1f;
+  --surface-raised: #26282e;
+  --surface-inset: #16171a;
+  --canvas-dot: #ffffff17;
+  --line: #2e3036;
+  --line-strong: #ffffff24;
+  --text: #f7f7f8;
+  --text-soft: #d2d3d8;
+  --text-muted: #abacb5;
+  --text-faint: #9496a0;
+  --signal: #60a5fa;
+  --signal-ink: #0a0b0c;
+  --focus-ring: #60a5fa;
+  --safe: #6ad58b;
+  --caution: #eec154;
+  --danger: #fc6e6a;
+  --blocked: #9aa0ac;
+  --info: #4ecee5;
+  --selection: #243652;
+  --selection-ink: #f7f7f8;
+  --hover-bg: #23252a;
+  --control-bg: #26282e;
+  --meter-track: #2a2c32;
+  --cost-cache: #55d7be;
+  --cost-install: #ad9efd;
+  --cost-build: #fb984a;
+  --cost-custom: #ea85d3;
+  --disk-developer: #ad9efd;
+  --disk-apps: #5fc9f4;
+  --disk-photos: #fa7fb3;
+  --disk-videos: #cf8bea;
+  --disk-music: #90d378;
+  --disk-docs: #56d3da;
+  --disk-downloads: #c6d163;
+  --disk-system: #a6a19a;
+  --disk-caches: #55d7be;
+  --disk-trash: #fe895a;
+  --disk-other: #dbae7b;
+  --shadow-card:
+    inset 0 1px 0 rgb(255 255 255 / 0.09), inset 0 -1px 0 rgb(0 0 0 / 0.34),
+    inset 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.28),
+    0 18px 44px rgb(0 0 0 / 0.38);
+}
+
+.dark #nd-sidebar {
+  --color-fd-muted: #16171a;
+  --color-fd-secondary: #1b1c1f;
 }
