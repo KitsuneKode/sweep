@@ -76,6 +76,8 @@
   --pad: clamp(1.25rem, 0.6rem + 2.4vw, 2.5rem);
   --section-pad: clamp(4.5rem, 2.5rem + 6vw, 8.5rem);
   --radius: 10px;
+  /* Height of a panel's folder tab, which sits above the panel's box. */
+  --tab-h: 1.75rem;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -1015,7 +1017,8 @@ body:has(.sw) {
 .sw-bento {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
-  gap: 1.75rem 1rem;
+  /* Row gap clears the next row's folder tab, so tabs never touch a caption. */
+  gap: calc(1.75rem + var(--tab-h)) 1rem;
 }
 .sw-panel {
   display: grid;
@@ -1473,7 +1476,7 @@ body:has(.sw) {
 .sw-auto {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: 1.75rem 1rem;
+  gap: calc(1.75rem + var(--tab-h)) 1rem;
   align-items: start;
 }
 .sw-keys-tabs,
