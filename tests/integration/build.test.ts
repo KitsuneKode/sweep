@@ -45,7 +45,12 @@ describe("published CLI bundle", () => {
     expect(cli.size).toBeLessThan(2_000);
     expect(lib.size).toBeGreaterThan(100_000);
     const source = readFileSync(join(DIST, "sweep.js"), "utf8");
-    expect(source).toContain("./sweep-lib.js");
+    const specifiers = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*)["']([^"']+)["']/g)].flatMap(
+      (match) => (match[1] === undefined ? [] : [match[1]]),
+    );
+    expect(specifiers.filter((specifier) => !specifier.startsWith("node:"))).toEqual([
+      "./sweep-lib.js",
+    ]);
     expect(source).toContain("installGlobalErrorHandlers");
     expect(source).not.toContain("hasApplyOutcomeUnresolved");
     expect(source).not.toContain("applyEntered");
