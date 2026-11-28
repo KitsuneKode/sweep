@@ -196,7 +196,11 @@ export function SpaceApp({
       setMotionEnabled((value) => !value);
       return;
     }
-    if (["space", "a", "s", "x", "d", "c"].includes(key.name ?? "") && !key.ctrl && !key.meta) {
+    if (
+      ["space", "a", "s", "x", "d", "u", "c"].includes(key.name ?? "") &&
+      !key.ctrl &&
+      !key.meta
+    ) {
       setNotice(READ_ONLY_NOTICE);
       return;
     }

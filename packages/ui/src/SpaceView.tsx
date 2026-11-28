@@ -161,7 +161,7 @@ function SpaceHelpModal({ tokens, onClose }: { tokens: ThemeTokens; onClose: () 
     ["r", "rescan"],
     ["t · m", "theme · pause activity"],
     ["q · ctrl-c", "quit"],
-    ["space a s x d c", "no cleanup action exists in SpaceView"],
+    ["space a s x d u c", "no cleanup action exists in SpaceView"],
   ] as const;
   return (
     <Modal

@@ -180,7 +180,7 @@ describe("SpaceView", () => {
   test("the mouse wheel moves the category cursor", async () => {
     const { setup, paint } = await mount(100, 28);
     await act(async () => {
-      await setup.mockMouse.scroll(90, 5, "down");
+      await setup.mockMouse.scroll(20, 5, "down");
       await setup.flush();
       await setup.renderOnce();
       await setup.renderOnce();
