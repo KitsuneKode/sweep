@@ -822,3 +822,31 @@ body {
 .integration-card code {
   white-space: nowrap;
 }
+
+/*
+ * Fumadocs' floating copy control is translucent, so scrolled code showed
+ * through it on narrow screens. Give it the card's own surface and a short
+ * fade on its leading edge so long commands slide under it cleanly.
+ */
+figure.shiki > div:first-child:has(> button) {
+  inset-inline-end: 0;
+  padding-inline: 0.25rem 0.5rem;
+  border-radius: 0.5rem 0 0 0.5rem;
+  background: var(--color-fd-card);
+  backdrop-filter: none;
+}
+figure.shiki > div:first-child:has(> button)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 100%;
+  inline-size: 1.25rem;
+  background: linear-gradient(to right, transparent, var(--color-fd-card));
+  pointer-events: none;
+}
+/* Wide data tables scroll inside their frame instead of crushing numbers into one-word columns. */
+@media (max-width: 640px) {
+  .prose table:has(th:nth-child(4)) {
+    min-inline-size: 34rem;
+  }
+}
