@@ -208,11 +208,13 @@ with `sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`).
 The command reads receipts; it never restores, unlocks or retries deletion.
 An incomplete armed journal reports unknown outcomes. Apply locks live in a
 per-user apply-authority directory rather than in any one config directory.
-An exact, ancestor, or descendant overlap with another armed apply blocks the
-new CLI apply even when the two runs use different `SWEEP_CONFIG_DIR` values,
-because a detached engine may still be active. Disjoint target roots can run
-concurrently. This cooperative lock does not stop external filesystem writers
-or callers invoking the core engine API directly.
+An exact, ancestor, descendant, symlink-alias, or device/inode overlap with
+another armed apply blocks the new CLI apply even when the two runs use
+different `SWEEP_CONFIG_DIR` values or different HOME/XDG shell environments.
+On Linux, sweep also uses mount-table evidence for bind-mounted subtrees.
+Disjoint target roots can run concurrently. This cooperative lock does not
+stop external filesystem writers or callers invoking the core engine API
+directly.
 
 A size-ceiling refusal or a lock conflict before removal preserves the TUI scan
 and queue. A fresh-size refusal commits an all-unattempted journal; an early

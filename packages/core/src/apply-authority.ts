@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, homedir, userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ApplyRefusedError, GuardrailError } from "./guardrails.js";
 
 export interface ApplyOwnerIdentity {
@@ -49,6 +49,8 @@ export interface ApplyOwnerIdentity {
    * Bind-mounted directory aliases can make path strings differ even when the
    * ancestor chain proves overlap. Empty on platforms without useful inode ids. */
   targetLineage?: Array<{ device: string; inode: string }>;
+  /** Best-effort Linux bind-mount source paths for this target. */
+  mountSources?: string[];
   createdAt: string;
 }
 
@@ -236,16 +238,12 @@ export function applyAuthorityDir(): string {
     return override;
   }
   if (process.platform === "win32") {
-    const base = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
-    return join(base, "sweep", "apply-authority");
+    // The authority must be stable for one OS user even when HOME or cache
+    // environment variables differ between launching shells.
+    return join(homedir(), "AppData", "Local", "sweep", "apply-authority");
   }
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  if (runtime && isAbsolute(runtime)) return join(runtime, "sweep", "apply-authority");
-  if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Caches", "sweep", "apply-authority");
-  }
-  const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
-  return join(cache, "sweep", "apply-authority");
+  const uid = process.getuid?.() ?? userInfo().username;
+  return join("/var/tmp", `sweep-apply-authority-${uid}`);
 }
 
 function ensurePrivateDir(path: string): void {
@@ -253,10 +251,15 @@ function ensurePrivateDir(path: string): void {
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.isSymbolicLink())
     throw new GuardrailError(`Unsafe apply authority directory: ${path}`);
-  if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
-    throw new GuardrailError(
-      `Unsafe apply authority directory permissions: ${path}; use chmod 700`,
-    );
+  if (process.platform !== "win32") {
+    if ((stat.mode & 0o077) !== 0) {
+      throw new GuardrailError(
+        `Unsafe apply authority directory permissions: ${path}; use chmod 700`,
+      );
+    }
+    if (stat.uid !== process.getuid?.()) {
+      throw new GuardrailError(`Unsafe apply authority directory owner: ${path}`);
+    }
   }
 }
 
@@ -334,7 +337,11 @@ function validOwner(value: unknown): ApplyOwnerIdentity | undefined {
             typeof entry !== "object" ||
             typeof (entry as { device?: unknown }).device !== "string" ||
             typeof (entry as { inode?: unknown }).inode !== "string",
-        )))
+        ))) ||
+    (o.mountSources !== undefined &&
+      (!Array.isArray(o.mountSources) ||
+        o.mountSources.length > 64 ||
+        o.mountSources.some((entry) => typeof entry !== "string" || !isAbsolute(entry))))
   )
     return undefined;
   return o as unknown as ApplyOwnerIdentity;
@@ -408,8 +415,58 @@ function identityMatches(
   inodeB: string | undefined,
 ): boolean {
   return Boolean(
-    deviceA && inodeA && deviceB && inodeB && deviceA === deviceB && inodeA === inodeB,
+    deviceA &&
+    inodeA &&
+    deviceB &&
+    inodeB &&
+    deviceA !== "0" &&
+    inodeA !== "0" &&
+    deviceA === deviceB &&
+    inodeA === inodeB,
   );
+}
+
+function decodeMountInfoPath(value: string): string {
+  return value
+    .replace(/\\040/g, " ")
+    .replace(/\\011/g, "\t")
+    .replace(/\\012/g, "\n")
+    .replace(/\\134/g, "\\");
+}
+
+/** Best-effort Linux bind-mount source paths visible at canonical. Mountinfo
+ * roots are filesystem-relative; on complex nested filesystems they can be
+ * incomplete. Such evidence is conservative: overlap fails closed, while absence
+ * is never the only protection because path ancestry and device/inode lineage
+ * still apply. */
+function mountSourcesFor(canonical: string): string[] {
+  if (process.platform !== "linux") return [];
+  let table: string;
+  try {
+    table = readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return [];
+  }
+  const sources = new Set<string>();
+  for (const line of table.split("\n")) {
+    const fields = line.split(" ");
+    if (fields.length < 5) continue;
+    const root = decodeMountInfoPath(fields[3]!);
+    const mountPoint = decodeMountInfoPath(fields[4]!);
+    if (
+      !mountPoint.startsWith("/") ||
+      !(canonical === mountPoint || pathInside(canonical, mountPoint))
+    )
+      continue;
+    const suffix = relative(mountPoint, canonical);
+    const source = join("/", root, suffix);
+    if (source !== canonical) sources.add(source);
+  }
+  return [...sources].slice(0, 64);
+}
+
+function sameOrInside(a: string, b: string): boolean {
+  return normalizePathKey(a) === normalizePathKey(b) || pathInside(a, b) || pathInside(b, a);
 }
 
 function overlaps(a: ApplyOwnerIdentity, b: ApplyOwnerIdentity): boolean {
@@ -434,6 +491,14 @@ function overlaps(a: ApplyOwnerIdentity, b: ApplyOwnerIdentity): boolean {
   for (const ancestor of b.targetLineage ?? []) {
     if (identityMatches(ancestor.device, ancestor.inode, a.targetDevice, a.targetInode))
       return true;
+  }
+  // A bind mount can expose a subtree of one target at a disjoint canonical
+  // path. Compare the best-effort mounted source paths in both directions.
+  for (const source of a.mountSources ?? []) {
+    if (b.canonicalTarget && sameOrInside(source, b.canonicalTarget)) return true;
+  }
+  for (const source of b.mountSources ?? []) {
+    if (a.canonicalTarget && sameOrInside(source, a.canonicalTarget)) return true;
   }
   return false;
 }
@@ -536,6 +601,7 @@ export function acquireApplyAuthority(
   owner.targetDevice = String(targetMeta.dev);
   owner.targetInode = String(targetMeta.ino);
   owner.targetLineage = lineageFor(canonical);
+  owner.mountSources = mountSourcesFor(canonical);
 
   const registry = join(root, "registry.lock");
   let acquired = false;
@@ -620,6 +686,47 @@ export function acquireApplyAuthority(
   }
 }
 
+function removeProvenLockDir(lock: ApplyAuthorityLock): void {
+  if (!lock.owner) throw new GuardrailError("Cannot remove a lock without an owner record");
+  // Claim the exact directory before deleting it. A fixed mkdir is atomic and
+  // excludes concurrent sweep cleanups. While it exists no cooperative holder
+  // can remove and replace the directory; after claiming it, re-read the owner
+  // identity so a replacement that won the race before the claim is not deleted.
+  const claim = join(lock.path, ".cleanup.lock");
+  try {
+    mkdirSync(claim, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new GuardrailError("another stale-lock cleanup is in progress");
+    throw error;
+  }
+  let removeClaim = true;
+  try {
+    const current = validOwner(JSON.parse(readFileSync(join(lock.path, ownerFile), "utf8")));
+    if (
+      !current ||
+      current.sessionId !== lock.owner.sessionId ||
+      current.createdAt !== lock.owner.createdAt ||
+      current.pid !== lock.owner.pid
+    )
+      throw new GuardrailError("owner changed during stale-lock cleanup");
+    for (const entry of readdirSync(lock.path, { withFileTypes: true })) {
+      if (entry.name === ".cleanup.lock") continue;
+      if (!entry.isFile()) throw new Error(`unexpected non-file entry ${entry.name}`);
+      unlinkSync(join(lock.path, entry.name));
+    }
+    rmdirSync(claim);
+    removeClaim = false;
+    rmdirSync(lock.path);
+  } finally {
+    if (removeClaim) {
+      try {
+        rmdirSync(claim);
+      } catch {}
+    }
+  }
+}
+
 /** Explicit user-requested stale cleanup. Never removes a live, reused,
  * cross-host, or otherwise uncertain owner. Returns paths for reporting. */
 export function removeProvenStaleApplyLocks(): {
@@ -634,18 +741,9 @@ export function removeProvenStaleApplyLocks(): {
       continue;
     }
     const proof = proveOwner(lock.owner);
-    const rebooted =
-      lock.owner.hostId === hostId() &&
-      lock.owner.bootId !== "unknown-boot" &&
-      bootId() !== "unknown-boot" &&
-      lock.owner.bootId !== bootId();
-    if (proof === "not_found" || rebooted) {
+    if (proof === "not_found") {
       try {
-        for (const entry of readdirSync(lock.path, { withFileTypes: true })) {
-          if (!entry.isFile()) throw new Error(`unexpected non-file entry ${entry.name}`);
-          unlinkSync(join(lock.path, entry.name));
-        }
-        rmdirSync(lock.path);
+        removeProvenLockDir(lock);
         removed.push(lock.path);
       } catch (error) {
         kept.push({

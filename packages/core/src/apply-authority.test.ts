@@ -13,7 +13,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { removeProvenStaleApplyLocks, type ApplyOwnerIdentity } from "./apply-authority.js";
+import {
+  applyAuthorityDir,
+  removeProvenStaleApplyLocks,
+  type ApplyOwnerIdentity,
+} from "./apply-authority.js";
 import { beginApplySession } from "./apply-session.js";
 import { scanToPlan } from "./engine.js";
 import { DEFAULT_CONFIG } from "./config.js";
@@ -131,6 +135,36 @@ function spawnHolder(
     },
   };
 }
+
+test("the default authority namespace does not depend on HOME or XDG shell overrides", () => {
+  const saved = {
+    override: process.env.SWEEP_APPLY_AUTHORITY_DIR,
+    runtime: process.env.XDG_RUNTIME_DIR,
+    cache: process.env.XDG_CACHE_HOME,
+    home: process.env.HOME,
+  };
+  try {
+    delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+    process.env.XDG_RUNTIME_DIR = join(tmpdir(), "runtime-one");
+    process.env.XDG_CACHE_HOME = join(tmpdir(), "cache-one");
+    process.env.HOME = join(tmpdir(), "home-one");
+    const first = applyAuthorityDir();
+    process.env.XDG_RUNTIME_DIR = join(tmpdir(), "runtime-two");
+    process.env.XDG_CACHE_HOME = join(tmpdir(), "cache-two");
+    process.env.HOME = join(tmpdir(), "home-two");
+    expect(applyAuthorityDir()).toBe(first);
+  } finally {
+    for (const [key, value] of [
+      ["SWEEP_APPLY_AUTHORITY_DIR", saved.override],
+      ["XDG_RUNTIME_DIR", saved.runtime],
+      ["XDG_CACHE_HOME", saved.cache],
+      ["HOME", saved.home],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
 
 test("same canonical root conflicts across different config dirs, then releases", async () => {
   const root = fixture();
@@ -264,7 +298,9 @@ test.skipIf(process.platform === "win32")(
     try {
       const result = removeProvenStaleApplyLocks();
       expect(result.removed).toHaveLength(0);
-      expect(result.kept[0]?.reason).toBe("owner is live");
+      expect(result.kept[0]?.reason).toBe(
+        process.platform === "linux" ? "owner is live" : "owner proof is uncertain",
+      );
     } finally {
       holder.kill("SIGCONT");
       holder.kill("SIGKILL");

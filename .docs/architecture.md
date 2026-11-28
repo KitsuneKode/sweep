@@ -344,24 +344,25 @@ pathname rechecks narrow races; they do not create an atomic handle boundary.
 ### Apply authority and overlap locks
 
 Apply journals remain in the selected config directory, but apply mutual
-exclusion does not. `beginApplySession` registers every armed apply in a
-per-user authority namespace independent of `SWEEP_CONFIG_DIR`:
-`$XDG_RUNTIME_DIR/sweep/apply-authority` when available, otherwise
-`$XDG_CACHE_HOME/sweep/apply-authority` on other POSIX systems,
-`~/Library/Caches/sweep/apply-authority` on macOS, and
-`%LOCALAPPDATA%\sweep\apply-authority` on Windows. Tests can override it
-with the absolute `SWEEP_APPLY_AUTHORITY_DIR`. POSIX authority directories
-must be private (`0700`); malformed or symlinked lock state is conservative
-evidence, never something apply treats as reusable.
+exclusion does not. `beginApplySession` registers every armed apply in one
+stable per-user authority namespace independent of `SWEEP_CONFIG_DIR` and of
+shell-specific HOME/XDG overrides: `/var/tmp/sweep-apply-authority-<uid>` on
+POSIX systems and `%USERPROFILE%\AppData\Local\sweep\apply-authority` on
+Windows. Tests can override it with the absolute `SWEEP_APPLY_AUTHORITY_DIR`.
+POSIX authority directories must be private (`0700`) and owned by the current
+user; malformed or symlinked lock state is conservative evidence, never
+something apply treats as reusable.
 
 Registration scan-and-insert is serialized by an atomic `mkdir` registry
 mutex (`O_EXCL` directory creation). Session lock directories and owner
 records are created exclusively, and owner updates replace `owner.json` by
 atomic rename followed by directory sync where the platform supports it. The
 registry mutex is held only for the small overlap scan and insertion critical
-section. This protocol assumes local or POSIX-like filesystem atomicity;
-network filesystems with weak `mkdir`/rename semantics are outside the
-guarantee even though owner records still fail closed.
+section. Device/inode lineage and, on Linux, best-effort mount-table source
+paths detect bind-mount or volume aliases even when a subtree appears at a
+disjoint canonical pathname. This protocol assumes local or POSIX-like
+filesystem atomicity; network filesystems with weak `mkdir`/rename semantics
+are outside the guarantee even though owner records still fail closed.
 
 Overlap is evaluated against canonical targets, not path spelling. Exact,
 ancestor, and descendant canonical paths conflict across different config

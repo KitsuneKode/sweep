@@ -129,9 +129,10 @@ test("lock diagnostics report the live owner without releasing or replaying it",
   expect(readApplyLockStatus().held).toBe(false);
   const session = beginApplySession(plan, "js");
   try {
+    const expectedStatus = process.platform === "linux" ? "running" : "unknown";
     expect(readApplyLockStatus()).toMatchObject({
       held: true,
-      processStatus: "running",
+      processStatus: expectedStatus,
       owner: {
         pid: process.pid,
         targetDir: plan.targetDir,
@@ -140,7 +141,7 @@ test("lock diagnostics report the live owner without releasing or replaying it",
     });
     expect(recoverApplyJournal(session.journalPath).activeSession).toMatchObject({
       pid: process.pid,
-      processStatus: "running",
+      processStatus: expectedStatus,
     });
     expect(
       readdirSync(join(process.env.SWEEP_APPLY_AUTHORITY_DIR!, "sessions")).some((name) =>

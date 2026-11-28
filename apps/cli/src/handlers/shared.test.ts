@@ -246,11 +246,15 @@ if (process.argv[2] === "--capabilities") {
   process.exit(0);
 }
 if (process.argv[2] === "apply") {
-  const sessions = join(process.env.SWEEP_APPLY_AUTHORITY_DIR, "sessions");
-  const lock = readdirSync(sessions).find(name => name.endsWith(".lock"));
-  copyFileSync(join(sessions, lock, "owner.json"), ${JSON.stringify(copiedOwner)});
+  process.stdin.once("data", () => {
+    const sessions = join(process.env.SWEEP_APPLY_AUTHORITY_DIR, "sessions");
+    const lock = readdirSync(sessions).find(name => name.endsWith(".lock"));
+    copyFileSync(join(sessions, lock, "owner.json"), ${JSON.stringify(copiedOwner)});
+    process.exit(4);
+  });
+} else {
+  process.exit(4);
 }
-process.exit(4);
 `,
     );
     chmodSync(engine, 0o700);
