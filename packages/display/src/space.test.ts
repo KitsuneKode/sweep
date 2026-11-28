@@ -51,11 +51,19 @@ function report(): SpaceReport {
 describe("formatSpaceReport", () => {
   test("states the read-only contract and names visible categories", () => {
     const text = formatSpaceReport(report(), { columns: 100 });
-    expect(text).toContain("where your space goes");
+    expect(text).toContain("◆ sweep space");
     expect(text).toContain("Developer");
     expect(text).toContain("Downloads");
     expect(text).toContain("report only, nothing is queued or removed");
     expect(text).toContain("allocated bytes");
+  });
+
+  test("NO_COLOR keeps category identity through distinct glyphs and names the report engine", () => {
+    const text = formatSpaceReport(report(), { columns: 100 });
+    expect(text).toContain("D Developer 8.0 KiB");
+    expect(text).toContain("W Downloads 4.0 KiB");
+    expect(text).toContain("js engine");
+    expect(text).not.toContain("● Developer");
   });
 
   test("quiet mode is a single machine-greppable summary", () => {

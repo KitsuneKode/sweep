@@ -1,27 +1,66 @@
-import pc from "picocolors";
 import type { SpaceCategory, SpaceCategoryId, SpaceReport } from "@kitsunekode/sweep-protocol";
 import { sanitizeTerminalText } from "@kitsunekode/sweep-protocol";
 import { formatBytes, formatScanElapsed } from "./bytes.js";
+
+type ColorDepth = "none" | "16" | "256" | "truecolor";
+function depth(): ColorDepth {
+  if (process.env.NO_COLOR !== undefined || !process.stdout.isTTY) return "none";
+  if (process.env.COLORTERM === "truecolor" || process.env.COLORTERM === "24bit")
+    return "truecolor";
+  if ((process.env.TERM ?? "").includes("256color")) return "256";
+  return "16";
+}
+function hexRgb(hex: string): [number, number, number] {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+}
+function xterm256(hex: string): number {
+  const [r, g, b] = hexRgb(hex);
+  const cube = (v: number) => Math.round((v / 255) * 5);
+  return 16 + 36 * cube(r) + 6 * cube(g) + cube(b);
+}
+function color(hex: string, ansiIndex: number, bright = false): (text: string) => string {
+  const mode = depth();
+  if (mode === "none") return (text) => text;
+  if (mode === "truecolor") {
+    const [r, g, b] = hexRgb(hex);
+    return (text) => `\x1b[38;2;${r};${g};${b}m${text}\x1b[39m`;
+  }
+  if (mode === "256") {
+    const n = xterm256(hex);
+    return (text) => `\x1b[38;5;${n}m${text}\x1b[39m`;
+  }
+  const code = (bright ? 90 : 30) + ansiIndex;
+  return (text) => `\x1b[${code}m${text}\x1b[39m`;
+}
+const bold = (text: string) => (depth() === "none" ? text : `\x1b[1m${text}\x1b[22m`);
+const dim = (text: string) => (depth() === "none" ? text : `\x1b[2m${text}\x1b[22m`);
+const accent = color("#5faaff", 4, true);
+
+/** Direction C+ disk category tokens plus glyph identity that survives NO_COLOR. */
+const CATEGORY_STYLE: Record<SpaceCategoryId, { paint: (text: string) => string; glyph: string }> =
+  {
+    apps: { paint: color("#55ccff", 4, true), glyph: "A" },
+    developer: { paint: color("#c299ff", 5, true), glyph: "D" },
+    photos: { paint: color("#ff77aa", 5, true), glyph: "P" },
+    videos: { paint: color("#dd88ff", 5), glyph: "V" },
+    music: { paint: color("#77ee77", 2, true), glyph: "M" },
+    documents: { paint: color("#55e5e5", 6, true), glyph: "O" },
+    downloads: { paint: color("#d4e055", 3, true), glyph: "W" },
+    system_data: { paint: color("#b0a89e", 7), glyph: "S" },
+    caches: { paint: color("#55e5e5", 6), glyph: "C" },
+    trash: { paint: color("#ff8855", 1, true), glyph: "T" },
+    other: { paint: color("#e0b877", 3), glyph: "?" },
+  };
 
 export interface SpaceReportDisplayOptions {
   columns?: number;
   quiet?: boolean;
   verbose?: boolean;
 }
-
-const CATEGORY_COLOR: Record<SpaceCategoryId, (text: string) => string> = {
-  apps: pc.blue,
-  developer: pc.cyan,
-  photos: pc.magenta,
-  videos: pc.magenta,
-  music: pc.magenta,
-  documents: pc.yellow,
-  downloads: pc.yellow,
-  system_data: pc.dim,
-  caches: pc.green,
-  trash: pc.red,
-  other: pc.dim,
-};
 
 function columnsNow(): number {
   return process.stdout.columns ?? 100;
@@ -54,7 +93,10 @@ function dotBar(report: SpaceReport, width: number): string {
         ? remaining
         : Math.min(remaining, Math.max(1, Math.round(width * share)));
     remaining -= count;
-    if (count > 0) parts.push(CATEGORY_COLOR[category.id]("•".repeat(count)));
+    if (count > 0)
+      parts.push(
+        CATEGORY_STYLE[category.id].paint(CATEGORY_STYLE[category.id].glyph.repeat(count)),
+      );
   });
   return parts.join("");
 }
@@ -64,7 +106,7 @@ function insightLine(report: SpaceReport): string {
     ? "complete scan"
     : `incomplete: ${report.coverage.incompleteReasons.join(", ")}`;
   const files = `${report.coverage.scannedFiles.toLocaleString()} files`;
-  return pc.dim(`${files} · ${incomplete} · report only, nothing is queued or removed`);
+  return dim(`${files} · ${incomplete} · report only, nothing is queued or removed`);
 }
 
 /** Format the compact storage card as a string so tests and capture tooling can inspect it exactly. */
@@ -92,9 +134,9 @@ export function formatSpaceReport(
     volumeUsed !== undefined && report.scope === "volume"
       ? `${formatBytes(volumeUsed)} of ${volumeTotal !== undefined ? formatBytes(volumeTotal) : "disk"} used`
       : `${formatBytes(walkedTotal)} inside ${target}`;
-  lines.push(`${pc.bold(pc.cyan("sweep"))}  ${pc.dim("where your space goes")}`);
+  lines.push(`${accent(bold("◆ sweep"))} ${dim("space")}  ${dim("where your space goes")}`);
   lines.push(
-    `${pc.bold(headline)}${report.volume?.availableBytes !== undefined ? pc.dim(`  ·  ${formatBytes(report.volume.availableBytes)} free`) : ""}`,
+    `${bold(headline)}${report.volume?.availableBytes !== undefined ? dim(`  ·  ${formatBytes(report.volume.availableBytes)} free`) : ""}`,
   );
 
   const barWidth = Math.min(56, Math.max(28, columns - 24));
@@ -115,27 +157,35 @@ export function formatSpaceReport(
           const bytes = category.bytesKnown
             ? formatBytes(primaryBytes(category, report.metric))
             : "unknown";
-          const label = `● ${category.label} ${bytes}`.padEnd(itemWidth);
-          return CATEGORY_COLOR[category.id]("●") + label.slice(1);
+          const label = `${CATEGORY_STYLE[category.id].glyph} ${category.label} ${bytes}`.padEnd(
+            itemWidth,
+          );
+          return (
+            CATEGORY_STYLE[category.id].paint(CATEGORY_STYLE[category.id].glyph) + label.slice(1)
+          );
         })
         .join("")
         .trimEnd(),
     );
   }
   if (!options.verbose && shown.length > legendRows.length) {
-    lines.push(pc.dim(`  +${shown.length - legendRows.length} more categories · use --verbose`));
+    lines.push(dim(`  +${shown.length - legendRows.length} more categories · use --verbose`));
   }
 
   const developer = report.categories.find((category) => category.id === "developer");
   if (developer && primaryBytes(developer, report.metric) > 0) {
     lines.push(
-      pc.dim(
+      dim(
         `Developer space is only a report here; review artifacts inside a project with sweep ui <project>.`,
       ),
     );
   }
   lines.push(insightLine(report));
-  lines.push(pc.dim(`${formatScanElapsed(report.elapsedMs)} · ${report.metric} bytes · js engine`));
+  lines.push(
+    dim(
+      `${formatScanElapsed(report.elapsedMs)} · ${report.metric} bytes · ${report.engine} engine`,
+    ),
+  );
   return `${lines.join("\n")}\n`;
 }
 
