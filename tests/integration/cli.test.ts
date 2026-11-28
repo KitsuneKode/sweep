@@ -195,6 +195,7 @@ describe("CLI scan/apply", () => {
     expect(parsed.reclaimableBytes).toBe(0);
     expect(parsed.protectedCount).toBe(1);
     expect(parsed.protectedBytes).toBeGreaterThan(0);
+    expect(parsed.idle.days).toBe(0.5);
     expect(parsed.idle.windowMs).toBe(12 * 3_600_000);
     expect(parsed.idle.windowLabel).toBe("12+ hours");
   });

@@ -174,11 +174,60 @@ describe("summarizeStatus", () => {
       NOW,
       12 * HOUR,
     );
+    expect(subDay.idle.days).toBe(0.5);
     expect(subDay.idle.windowMs).toBe(12 * HOUR);
     expect(subDay.idle.windowLabel).toBe("12+ hours");
     expect(subDay.idle.projects).toBe(1);
     expect(subDay.projects[0]?.idleMs).toBe(14 * HOUR);
     expect(subDay.projects[0]?.idleDays).toBe(0);
+
+    const fractional = summarizeStatus(plan([]), NOW, 36 * HOUR);
+    expect(fractional.idle.days).toBe(1.5);
+    expect(fractional.idle.windowLabel).toBe("36+ hours");
+  });
+
+  test("propagates bytesPartial per bucket and keeps unprovable merged worktrees out of finishedWorktrees", () => {
+    const s = summarizeStatus(
+      plan([
+        candidate("node_modules", 4 * GB, "safe", "/p/app/.worktrees/done-partial", 3, {
+          worktreeOf: "/p/app",
+          worktreeState: "merged",
+          bytesKnown: false,
+        }),
+        candidate("node_modules", 2 * GB, "safe", "/p/exact-idle", 45),
+        candidate("target", 3 * GB, "safe", "/p/partial-idle", 45, {
+          bytesKnown: false,
+        }),
+        candidate("node_modules", 5 * GB, "safe", "/p/app/.worktrees/gone-partial", 5, {
+          worktreeOf: "/p/app",
+          worktreeState: "upstream_gone",
+          bytesKnown: false,
+        }),
+        candidate("custom", 1 * GB, "dangerous", "/p/guarded", 45, {
+          bytesKnown: false,
+        }),
+        // Merged worktree without proven projectActiveMs stays out of finishedWorktrees (D4/D5 parity).
+        candidate("node_modules", 6 * GB, "safe", "/p/app/.worktrees/done-unknown", undefined, {
+          worktreeOf: "/p/app",
+          worktreeState: "merged",
+        }),
+      ]),
+      NOW,
+    );
+
+    expect(s.bytesPartial).toBe(true);
+    expect(s.protectedBytesPartial).toBe(true);
+    expect(s.finishedWorktrees.projects).toBe(1);
+    expect(s.finishedWorktrees.bytesPartial).toBe(true);
+    expect(s.finishedWorktrees.items[0]?.bytesPartial).toBe(true);
+    expect(s.branchMissingWorktrees.bytesPartial).toBe(true);
+    expect(s.idle.bytesPartial).toBe(true);
+    expect(s.projects.find((p) => p.name === "exact-idle")?.bytesPartial).toBeUndefined();
+    expect(s.projects.find((p) => p.name === "partial-idle")?.bytesPartial).toBe(true);
+    expect(s.idle.kinds.find((k) => k.kind === "node_modules")?.bytesPartial).toBeUndefined();
+    expect(s.idle.kinds.find((k) => k.kind === "target")?.bytesPartial).toBe(true);
+    expect(s.kinds.find((k) => k.kind === "node_modules")?.bytesPartial).toBe(true);
+    expect(s.kinds.find((k) => k.kind === "target")?.bytesPartial).toBe(true);
   });
 
   test("worktree state parity matches D5 (finishedWorktrees vs upstream_gone vs idle)", () => {

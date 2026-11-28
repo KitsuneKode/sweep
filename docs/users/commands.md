@@ -32,15 +32,19 @@ dangerous and blocked ones are reported separately as `protectedCount` and
 only guarded items, `sweep status` says nothing is automatically reclaimable
 and names the guarded count instead of claiming the tree is empty. Scan and
 sizing gaps are reported via `skippedDirs`, `bytesPartial`, `partialByteCount`,
-and `complete`. A project whose last activity could not be proven is not called
-idle. `idle.windowMs` and `idle.windowLabel` preserve exact thresholds
-(including sub-day windows like `--idle 12h`), and each project carries its
-exact `idleMs` alongside `idleDays`. Linked git worktrees match the Projects
-view: clean, proven-merged worktrees quiet for at least 24 hours appear under
-`finishedWorktrees` (excluded from `idle` to avoid double-counting), while
-`upstream_gone` worktrees are surfaced under `branchMissingWorktrees` and never
-treated as finished. `idle.kinds` says what the idle bytes are made of, so a
-bar drawn from it adds up to the idle total. `--idle <age>` sets the idle
+and `complete` (with `bytesPartial` also propagated to partial subtotals so
+human output prefixes them with `~`). A project whose last activity could not be
+proven is not called idle. `idle.windowMs` and `idle.windowLabel` preserve exact
+thresholds (including sub-day windows like `--idle 12h`); `idle.days` is a
+deprecated fractional-day view kept for compatibility (`0.5` for `--idle 12h`),
+and each project carries its exact `idleMs` alongside `idleDays`. Linked git
+worktrees match the Projects view: clean, proven-merged worktrees quiet for at
+least 24 hours appear under `finishedWorktrees` (excluded from `idle` to avoid
+double-counting), while `upstream_gone` worktrees are surfaced under
+`branchMissingWorktrees` and never treated as finished (old `upstream_gone`
+worktrees remain eligible for `idle`, so `branchMissingWorktrees.bytes` and
+`idle.bytes` can overlap). `idle.kinds` says what the idle bytes are made of, so
+a bar drawn from it adds up to the idle total. `--idle <age>` sets the idle
 window here (30 days by default). It is read-only.
 
 ## Save and review

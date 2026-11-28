@@ -475,6 +475,18 @@ function printStatusCoverageNote(status: StatusSummary): void {
   }
 }
 
+function formatStatusBytes(bytes: number, partial?: boolean): string {
+  return `${partial ? "~" : ""}${formatBytes(bytes)}`;
+}
+
+function formatGuardedItemsLine(status: StatusSummary): string {
+  const bytesNote =
+    status.protectedBytes > 0
+      ? ` (${formatStatusBytes(status.protectedBytes, status.protectedBytesPartial)})`
+      : "";
+  return `  ${status.protectedCount} guarded item(s) found${bytesNote}, never counted as space to free`;
+}
+
 function printStatusProjectSection(title: string, projects: StatusSummary["projects"]): void {
   console.log();
   console.log(pc.dim(`  ${title}`));
@@ -485,7 +497,7 @@ function printStatusProjectSection(title: string, projects: StatusSummary["proje
   for (const [index, project] of projects.entries()) {
     const label = labels[index]!;
     console.log(
-      `  ${label.padEnd(nameWidth)}  ${formatBytes(project.bytes).padStart(9)}  ${pc.dim(
+      `  ${label.padEnd(nameWidth)}  ${formatStatusBytes(project.bytes, project.bytesPartial).padStart(9)}  ${pc.dim(
         formatStatusProjectDuration(project),
       )}`,
     );
@@ -498,12 +510,7 @@ export function printStatusSummary(status: StatusSummary): void {
   if (!hasReclaimable) {
     if (status.protectedCount > 0) {
       console.log(pc.dim("  Nothing automatically reclaimable here."));
-      const bytesNote = status.protectedBytes > 0 ? ` (${formatBytes(status.protectedBytes)})` : "";
-      console.log(
-        pc.dim(
-          `  ${status.protectedCount} guarded item(s) found${bytesNote}, never counted as space to free`,
-        ),
-      );
+      console.log(pc.dim(formatGuardedItemsLine(status)));
     } else {
       console.log(pc.dim("  Nothing to free here."));
     }
@@ -514,20 +521,20 @@ export function printStatusSummary(status: StatusSummary): void {
   const headlineParts: string[] = [];
   if (status.finishedWorktrees.projects > 0) {
     headlineParts.push(
-      `${formatBytes(status.finishedWorktrees.bytes)} in ${status.finishedWorktrees.projects} finished worktree${
+      `${formatStatusBytes(status.finishedWorktrees.bytes, status.finishedWorktrees.bytesPartial)} in ${status.finishedWorktrees.projects} finished worktree${
         status.finishedWorktrees.projects === 1 ? "" : "s"
       }`,
     );
   }
   if (status.idle.projects > 0) {
     headlineParts.push(
-      `${formatBytes(status.idle.bytes)} in ${status.idle.projects} project${
+      `${formatStatusBytes(status.idle.bytes, status.idle.bytesPartial)} in ${status.idle.projects} project${
         status.idle.projects === 1 ? "" : "s"
       } idle ${status.idle.windowLabel}`,
     );
   }
   const suffix = headlineParts.length > 0 ? pc.dim(` · ${headlineParts.join(" · ")}`) : "";
-  const totalSize = `${status.bytesPartial ? "~" : ""}${formatBytes(status.reclaimableBytes)}`;
+  const totalSize = formatStatusBytes(status.reclaimableBytes, status.bytesPartial);
   const uniqueBytesPartial = status.uniqueBytesPartial === true;
   const hasSharedHardlinks =
     !uniqueBytesPartial &&
@@ -549,19 +556,14 @@ export function printStatusSummary(status: StatusSummary): void {
     console.log(`  ${pc.bold(pc.green(totalSize))} you could free${suffix}`);
   }
   if (status.protectedCount > 0) {
-    const bytesNote = status.protectedBytes > 0 ? ` (${formatBytes(status.protectedBytes)})` : "";
-    console.log(
-      pc.dim(
-        `  ${status.protectedCount} guarded item(s) found${bytesNote}, never counted as space to free`,
-      ),
-    );
+    console.log(pc.dim(formatGuardedItemsLine(status)));
   }
   if (status.branchMissingWorktrees.projects > 0) {
     console.log(
       pc.yellow(
         `  ${status.branchMissingWorktrees.projects} worktree${
           status.branchMissingWorktrees.projects === 1 ? "" : "s"
-        } with tracking branch missing (${formatBytes(status.branchMissingWorktrees.bytes)}) · check git`,
+        } with tracking branch missing (${formatStatusBytes(status.branchMissingWorktrees.bytes, status.branchMissingWorktrees.bytesPartial)}) · check git`,
       ),
     );
   }
@@ -570,7 +572,7 @@ export function printStatusSummary(status: StatusSummary): void {
   const width = Math.max(0, ...status.kinds.map((entry) => entry.kind.length));
   for (const entry of status.kinds) {
     console.log(
-      `  ${sanitizeTerminalText(entry.kind).padEnd(width)}  ${formatBytes(entry.bytes).padStart(9)}  ${pc.dim(
+      `  ${sanitizeTerminalText(entry.kind).padEnd(width)}  ${formatStatusBytes(entry.bytes, entry.bytesPartial).padStart(9)}  ${pc.dim(
         `${entry.count} item${entry.count === 1 ? "" : "s"}`,
       )}`,
     );

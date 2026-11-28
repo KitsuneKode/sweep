@@ -385,12 +385,16 @@ export interface StatusKindSummary {
   kind: string;
   bytes: number;
   count: number;
+  /** `true` when any candidate in this kind group had partial/unknown bytes. */
+  bytesPartial?: boolean;
 }
 
 export interface StatusProject {
   name: string;
   path: string;
   bytes: number;
+  /** `true` when any candidate in this project had partial/unknown bytes. */
+  bytesPartial?: boolean;
   idleDays: number;
   /** Exact elapsed time since the project's last proven activity, in milliseconds. */
   idleMs: number;
@@ -435,13 +439,21 @@ export interface StatusSummary {
   protectedCount: number;
   /** Apparent bytes of dangerous and blocked items; never added to `reclaimableBytes`. */
   protectedBytes: number;
+  /** `true` when any counted dangerous or blocked item had partial/unknown bytes (`bytesKnown === false`). */
+  protectedBytesPartial?: boolean;
   /**
    * Projects untouched for at least `windowMs`, by their removable bytes. A project
    * whose last activity could not be proven is not idle: unknown is not idle.
    * Clean, proven-merged worktrees already listed under `finishedWorktrees` are
-   * excluded so totals are never double-counted.
+   * excluded so totals are never double-counted. `upstream_gone` worktrees are
+   * not finished and remain eligible for `idle`, so `idle.bytes` can overlap
+   * `branchMissingWorktrees.bytes`.
    */
   idle: {
+    /**
+     * Idle window expressed in fractional days (e.g. `0.5` for `--idle 12h`).
+     * @deprecated Use `windowMs` and `windowLabel` instead.
+     */
     days: number;
     /** Exact idle threshold in milliseconds (e.g. `43_200_000` for `--idle 12h`). */
     windowMs: number;
@@ -449,6 +461,8 @@ export interface StatusSummary {
     windowLabel: string;
     projects: number;
     bytes: number;
+    /** `true` when any idle project includes partial/unknown bytes (`bytesKnown === false`). */
+    bytesPartial?: boolean;
     /** What the idle bytes are made of, largest first; sums to `bytes` unless the list was cut. */
     kinds: StatusKindSummary[];
   };
@@ -460,16 +474,23 @@ export interface StatusSummary {
   finishedWorktrees: {
     projects: number;
     bytes: number;
+    /** `true` when any finished worktree includes partial/unknown bytes (`bytesKnown === false`). */
+    bytesPartial?: boolean;
     kinds: StatusKindSummary[];
     items: StatusProject[];
   };
   /**
    * Linked git worktrees whose remote tracking branch is missing (`upstream_gone`).
    * Never treated as finished; surfaced so users and scripts can check git first.
+   * Note: old `upstream_gone` worktrees also appear under `idle` (and `projects`)
+   * with `worktreeState: "upstream_gone"`, so `branchMissingWorktrees.bytes` and
+   * `idle.bytes` overlap and should not be summed.
    */
   branchMissingWorktrees: {
     projects: number;
     bytes: number;
+    /** `true` when any branch-missing worktree includes partial/unknown bytes (`bytesKnown === false`). */
+    bytesPartial?: boolean;
   };
   /** Removable bytes by kind, largest first (node_modules, target, .next...). */
   kinds: StatusKindSummary[];
