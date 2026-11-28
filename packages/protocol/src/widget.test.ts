@@ -7,6 +7,7 @@ import {
   WIDGET_ERROR_CODES,
   WIDGET_EVENT_SCHEMA,
   WIDGET_EVENT_TYPES,
+  WIDGET_PROGRESS_MIN_INTERVAL_MS,
   WIDGET_SCHEMA_VERSION,
   WIDGET_SNAPSHOT_SCHEMA,
   WIDGET_VIEWS,
@@ -15,6 +16,7 @@ import {
 describe("widget protocol exports", () => {
   test("exports versioned constants and closed enums", () => {
     expect(WIDGET_SCHEMA_VERSION).toBe(1);
+    expect(WIDGET_PROGRESS_MIN_INTERVAL_MS).toBe(84);
     expect(WIDGET_CACHE_VERSION).toBe(1);
     expect(WIDGET_VIEWS).toEqual(["projects"]);
     expect(REBUILD_COSTS).toEqual(["cache", "install", "build", "custom"]);

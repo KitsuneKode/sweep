@@ -162,7 +162,11 @@ function addCleanAction(command: Command): Command {
     });
 }
 
-export function makeProgram(): Command {
+interface CliFactoryOverrides {
+  handleWidget?: typeof handleWidget;
+}
+
+export function makeProgram(overrides: CliFactoryOverrides = {}): Command {
   const program = new Command();
 
   program
@@ -252,6 +256,9 @@ export function makeProgram(): Command {
         try {
           const ms = parseWidgetDuration(text);
           if (ms <= 0) throw new Error("timeout must be greater than 0");
+          if (ms > 2_147_483_647) {
+            throw new Error("timeout must not exceed 2147483647ms (Node.js timer limit)");
+          }
           return ms;
         } catch (error) {
           throw new InvalidArgumentError((error as Error).message);
@@ -273,13 +280,14 @@ export function makeProgram(): Command {
       const merged = this.optsWithGlobals<WidgetCliOptions>();
       const localProfileSource = this.getOptionValueSource("resourceProfile");
       const parentProfileSource = this.parent?.getOptionValueSource("resourceProfile");
-      if (localProfileSource !== "cli" && parentProfileSource === "cli") {
-        const parentProfile = this.parent?.opts<CliOptions>().resourceProfile;
-        if (parentProfile !== undefined) {
-          merged.resourceProfile = parentProfile;
-        }
+      if (localProfileSource === "cli") {
+        merged.resourceProfile = this.opts<WidgetCliOptions>().resourceProfile ?? "low-memory";
+      } else if (parentProfileSource === "cli") {
+        merged.resourceProfile = this.parent?.opts<CliOptions>().resourceProfile ?? "low-memory";
+      } else {
+        merged.resourceProfile = "low-memory";
       }
-      void handleWidget(pathArg, merged);
+      void (overrides.handleWidget ?? handleWidget)(pathArg, merged);
     });
 
   program

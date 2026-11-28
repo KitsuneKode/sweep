@@ -49,8 +49,8 @@ export const WIDGET_STALE_MS = 60 * 60 * 1000;
 export const WIDGET_MAX_CACHE_ENTRIES = 8;
 /** Hard upper bound (bytes) for the serialized L4 cache envelope on disk. */
 export const WIDGET_MAX_CACHE_BYTES = 64 * 1024;
-/** Progress frames are coalesced to <= 12 Hz (>= 80 ms interval). */
-export const WIDGET_PROGRESS_MIN_INTERVAL_MS = 80;
+/** Progress frames are coalesced to <= 12 Hz (an 84 ms interval is about 11.9 Hz). */
+export const WIDGET_PROGRESS_MIN_INTERVAL_MS = 84;
 
 export interface WidgetDiskInfo {
   mountPoint?: string;

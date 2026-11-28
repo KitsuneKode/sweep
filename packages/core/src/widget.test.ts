@@ -425,13 +425,43 @@ describe("widget L4 cache and receipts", () => {
     expect(stale?.ageMs).toBe(90 * 60_000);
 
     // Symlink at cachePath must be refused for both reads and writes.
-    const realFile = join(dir, "real.json");
     const linkPath = join(dir, "link.json");
-    writeFileSync(realFile, "{}");
-    symlinkSync(realFile, linkPath);
+    symlinkSync(cachePath, linkPath);
     expect(readWidgetCacheEntry("/work/projects/root-9", { cachePath: linkPath })).toBeNull();
     const snap = buildWidgetSnapshot(makePlan([]), { nowMs: NOW, disk: null });
     expect(writeWidgetCacheEntry(snap, { cachePath: linkPath })).toBe(false);
+  });
+
+  test("treats an unparseable cache timestamp as a cache miss", () => {
+    const dir = makeTempDir("sweep-widget-cache-date-");
+    const cachePath = join(dir, "widget-v1.json");
+    const target = "/work/projects/date-root";
+    const snapshot = buildWidgetSnapshot(makePlan([], { targetDir: target }), {
+      nowMs: NOW,
+      disk: null,
+    });
+    expect(writeWidgetCacheEntry(snapshot, { cachePath })).toBe(true);
+
+    const envelope = readWidgetCacheEnvelope(cachePath);
+    envelope.entries[target]!.generatedAt = "not-a-date";
+    writeFileSync(cachePath, `${JSON.stringify(envelope)}\n`);
+    expect(readWidgetCacheEntry(target, { cachePath, nowMs: NOW })).toBeNull();
+  });
+
+  test("uses the same escaped key transform for cache writes and lookups", () => {
+    const dir = makeTempDir("sweep-widget-cache-key-");
+    const cachePath = join(dir, "widget-v1.json");
+    const rawTarget = "/work/projects/line\nfeed";
+    const snapshot = buildWidgetSnapshot(makePlan([], { targetDir: rawTarget }), {
+      nowMs: NOW,
+      disk: null,
+    });
+    expect(snapshot.targetDir).toBe("/work/projects/line\\x0afeed");
+    expect(writeWidgetCacheEntry(snapshot, { cachePath })).toBe(true);
+
+    const cached = readWidgetCacheEntry(rawTarget, { cachePath, nowMs: NOW });
+    expect(cached?.targetDir).toBe(snapshot.targetDir);
+    expect(cached?.projectsSummary).not.toBeNull();
   });
 
   test("reads recent matching receipt and ignores expired or mismatched receipts", () => {
@@ -459,6 +489,14 @@ describe("widget L4 cache and receipts", () => {
     expect(
       readRecentWidgetReceipt("/work/projects", { nowMs: NOW + 25 * 3_600_000, receiptPath }),
     ).toBeNull();
+
+    // Future-dated receipts are clock skew/integrity failures, not fresh receipts.
+    writeFileSync(
+      receiptPath,
+      JSON.stringify({ ...receipt, completedAt: new Date(NOW + 1_000).toISOString() }),
+      { mode: 0o600 },
+    );
+    expect(readRecentWidgetReceipt("/work/projects", { nowMs: NOW, receiptPath })).toBeNull();
   });
 
   test("strips unknown extra fields from receipt and never lets receipt quirks skip cache refresh", () => {

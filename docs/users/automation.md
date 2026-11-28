@@ -167,9 +167,11 @@ unconditionally if passed to `sweep apply --plan`.
   `low-memory` and `120s` for `balanced`). Output caps `byCost` at 4 rebuild
   cost buckets, `topKinds` at 8 entries, and `topProjects` at 10 entries.
 - **Cheap cached polling (`--cache-only`):** Live scans atomically persist a
-  bounded multi-entry L4 cache (`0600`, max 8 roots, `< 64 KiB`) under
-  `$XDG_CACHE_HOME/sweep/widget-v1.json` (or `$SWEEP_CONFIG_DIR/cache/` when
-  isolated). `--cache-only` reads that cache without spawning a scan and
+  bounded multi-entry L4 cache (`0600`, max 8 roots, `< 64 KiB`). The cache
+  directory is `$SWEEP_CACHE_DIR` when set, then `$XDG_CACHE_HOME/sweep`, then
+  `$SWEEP_CONFIG_DIR/cache` for isolated runs, then `%LOCALAPPDATA%\sweep` on
+  Windows, and finally `~/.cache/sweep`; the file is `widget-v1.json` in that
+  directory. `--cache-only` reads that cache without spawning a scan and
   reports `ageMs`, `stale` (default `--stale-after 60m`), and `state`
   (`"ok"`, `"empty"`, `"stale"`, or `"error"`). When no cache entry exists yet,
   `--cache-only` exits `0` with `source: "cache"`, `stale: true`,
@@ -177,9 +179,11 @@ unconditionally if passed to `sweep apply --plan`.
 - **Streaming progress (`--json-stream`):** Emits `widget_started`, coalesced
   `widget_progress` frames (`<= 12 Hz`), and a final `widget_snapshot` (or
   `widget_error` with a non-zero exit code). Error messages are plain,
-  path-free user-facing sentences drawn from the closed `error.code` enum
-  (`engine_missing`, `permission_denied`, `target_missing`, `target_refused`,
-  `config_invalid`, `timeout`, `scan_failed`). Refused targets (`~`, `/`,
+  path-free user-facing sentences. This command emits the following subset of
+  the protocol's closed `error.code` enum: `engine_missing`,
+  `permission_denied`, `target_missing`, `target_refused`, `config_invalid`,
+  `timeout`, or `scan_failed` (`not_installed` and `schema_mismatch` remain in
+  the protocol for widget hosts and compatibility checks). Refused targets (`~`, `/`,
   `/etc`, `.git`) emit `target_refused` with exit code `2` in `--json`,
   `--json-stream`, and `--cache-only --json`; malformed `.sweeprc` configs emit
   `config_invalid` with exit code `3`.

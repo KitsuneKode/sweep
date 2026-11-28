@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { makeProgram } from "@kitsunekode/sweep";
+import type { WidgetCliOptions } from "./handlers/widget.js";
+
+function captureWidgetOptions(args: string[]): WidgetCliOptions {
+  let captured: WidgetCliOptions | undefined;
+  const program = makeProgram({
+    handleWidget: async (_path, opts) => {
+      captured = opts;
+    },
+  });
+  program.exitOverride();
+  for (const command of program.commands) command.exitOverride();
+  program.parse(["node", "sweep", ...args], { from: "node" });
+  expect(captured).toBeDefined();
+  return captured!;
+}
 
 describe("CLI factory", () => {
   test("machine-oriented usage errors provide a structured non-retryable receipt", async () => {
@@ -57,6 +72,40 @@ describe("CLI factory", () => {
     program.parseOptions(["--resource-profile", "low-memory"]);
     expect(program.opts().resourceProfile).toBe("low-memory");
     expect(() => program.parseOptions(["--resource-profile", "unlimited"])).toThrow();
+  });
+  test("widget uses its low-memory resource-profile default", () => {
+    const opts = captureWidgetOptions(["widget", "--json"]);
+    expect(opts.resourceProfile).toBe("low-memory");
+    expect(opts.timeout).toBeUndefined();
+  });
+
+  test("widget resource-profile accepts explicit balanced at either command level", () => {
+    expect(
+      captureWidgetOptions(["widget", "--resource-profile", "balanced", "--json"]).resourceProfile,
+    ).toBe("balanced");
+    expect(
+      captureWidgetOptions(["--resource-profile", "balanced", "widget", "--json"]).resourceProfile,
+    ).toBe("balanced");
+    expect(
+      captureWidgetOptions([
+        "--resource-profile",
+        "balanced",
+        "widget",
+        "--resource-profile",
+        "low-memory",
+        "--json",
+      ]).resourceProfile,
+    ).toBe("low-memory");
+  });
+
+  test("widget timeout accepts ordinary durations and rejects values above the Node timer limit", () => {
+    expect(captureWidgetOptions(["widget", "--timeout", "45s", "--json"]).timeout).toBe(45_000);
+    expect(captureWidgetOptions(["widget", "--timeout", "24d", "--json"]).timeout).toBe(
+      2_073_600_000,
+    );
+    expect(() => captureWidgetOptions(["widget", "--timeout", "25d", "--json"])).toThrow(
+      /2147483647ms/,
+    );
   });
   test("makeProgram() parses --help without side effects", () => {
     const program = makeProgram();

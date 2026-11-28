@@ -731,13 +731,14 @@ export function readWidgetCacheEntry(
   } = {},
 ): WidgetSnapshot | null {
   const envelope = readWidgetCacheEnvelope(options.cachePath);
-  const entry = envelope.entries[targetDir];
+  const entry = envelope.entries[clampString(targetDir, 4096)];
   if (!entry || !isValidWidgetSnapshot(entry)) return null;
 
   const nowMs = options.nowMs ?? Date.now();
   const staleAfterMs = options.staleAfterMs ?? WIDGET_STALE_MS;
   const generatedMs = Date.parse(entry.generatedAt);
-  const ageMs = Number.isFinite(generatedMs) ? Math.max(0, Math.trunc(nowMs - generatedMs)) : 0;
+  if (!Number.isFinite(generatedMs)) return null;
+  const ageMs = Math.max(0, Math.trunc(nowMs - generatedMs));
   const stale = ageMs >= staleAfterMs;
   const state =
     entry.error !== null
@@ -910,7 +911,11 @@ export function readRecentWidgetReceipt(
     }
     const completedMs = Date.parse(r.completedAt);
     const nowMs = options.nowMs ?? Date.now();
-    if (!Number.isFinite(completedMs) || nowMs - completedMs > RECEIPT_TTL_MS) {
+    if (
+      !Number.isFinite(completedMs) ||
+      completedMs > nowMs ||
+      nowMs - completedMs > RECEIPT_TTL_MS
+    ) {
       return null;
     }
     let failureSummary: WidgetReceipt["failureSummary"] = null;

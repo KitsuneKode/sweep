@@ -52,6 +52,67 @@ import {
 
 const DEFAULT_TIMEOUT_LOW_MEMORY_MS = 45_000;
 const DEFAULT_TIMEOUT_BALANCED_MS = 120_000;
+const WIDGET_CURRENT_DIR_MAX_LENGTH = 4096;
+
+export function boundedTerminalText(
+  value: string,
+  maxLength = WIDGET_CURRENT_DIR_MAX_LENGTH,
+): string {
+  const clean = sanitizeTerminalText(value);
+  return clean.length > maxLength ? clean.slice(0, maxLength) : clean;
+}
+
+export function widgetDeadlineExceeded(
+  startedAt: number,
+  timeoutMs: number,
+  timedOut: boolean,
+  now: number = performance.now(),
+): boolean {
+  return timedOut || now - startedAt >= timeoutMs;
+}
+
+export function createWidgetScanCancellation(timeoutMs: number) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let signalCancelled = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("widget scan timed out"));
+  }, timeoutMs);
+  timer.unref?.();
+
+  const cancelFromSignal = () => {
+    clearTimeout(timer);
+    signalCancelled = true;
+    controller.abort(new Error("widget scan interrupted"));
+  };
+  process.once("SIGINT", cancelFromSignal);
+  process.once("SIGTERM", cancelFromSignal);
+
+  return {
+    controller,
+    cancelFromSignal,
+    get timedOut() {
+      return timedOut;
+    },
+    get signalCancelled() {
+      return signalCancelled;
+    },
+    dispose() {
+      clearTimeout(timer);
+      process.off("SIGINT", cancelFromSignal);
+      process.off("SIGTERM", cancelFromSignal);
+    },
+  };
+}
+
+function widgetCacheWriteError(): WidgetError {
+  return {
+    ...widgetErrorForCode("scan_failed"),
+    message: "The scan finished, but Sweep could not save the widget cache.",
+  };
+}
 
 export interface WidgetCliOptions extends CliOptions {
   view?: WidgetView;
@@ -305,22 +366,10 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
         ? DEFAULT_TIMEOUT_LOW_MEMORY_MS
         : DEFAULT_TIMEOUT_BALANCED_MS);
 
-    const controller = new AbortController();
-    let timedOut = false;
-    let signalCancelled = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error("widget scan timed out"));
-    }, timeoutMs);
-    timer.unref?.();
-
-    const onSignal = () => {
-      signalCancelled = true;
-      controller.abort(new Error("widget scan interrupted"));
-    };
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
+    const cancellation = createWidgetScanCancellation(timeoutMs);
+    const controller = cancellation.controller;
+    const deadlineExceeded = () =>
+      widgetDeadlineExceeded(startedAt, timeoutMs, cancellation.timedOut);
 
     try {
       if (opts.jsonStream) {
@@ -361,7 +410,7 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
             found: lastFound,
             sizedCount,
             estimatedBytes,
-            ...(lastCurrentDir ? { currentDir: sanitizeTerminalText(lastCurrentDir) } : {}),
+            ...(lastCurrentDir ? { currentDir: boundedTerminalText(lastCurrentDir) } : {}),
             byCost,
           } satisfies WidgetEvent);
         };
@@ -423,7 +472,21 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
           source: "live",
           staleAfterMs,
         });
-        writeWidgetCacheEntry(snapshot);
+        if (deadlineExceeded()) {
+          await emitWidgetErrorAndExit(targetDir, widgetErrorForCode("timeout"), EXIT.FAILURE, {
+            json: opts.json,
+            jsonStream: opts.jsonStream,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          });
+        }
+        const cachePersisted = writeWidgetCacheEntry(snapshot);
+        if (opts.refresh && !cachePersisted) {
+          await emitWidgetErrorAndExit(targetDir, widgetCacheWriteError(), EXIT.FAILURE, {
+            json: opts.json,
+            jsonStream: opts.jsonStream,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          });
+        }
         writeJsonLine({
           type: "widget_snapshot",
           widgetSchemaVersion: WIDGET_SCHEMA_VERSION,
@@ -451,28 +514,40 @@ export async function handleWidget(pathArg: string, opts: WidgetCliOptions): Pro
         source: "live",
         staleAfterMs,
       });
-      writeWidgetCacheEntry(snapshot);
-
-      if (opts.json) writeJson(snapshot);
-      else printWidgetSummary(snapshot);
-      await drainStdout();
-      exitWith(EXIT.OK);
-    } catch (err) {
-      if (timedOut) {
+      if (deadlineExceeded()) {
         await emitWidgetErrorAndExit(targetDir, widgetErrorForCode("timeout"), EXIT.FAILURE, {
           json: opts.json,
           jsonStream: opts.jsonStream,
           elapsedMs: Math.round(performance.now() - startedAt),
         });
       }
-      if (signalCancelled) {
+      const cachePersisted = writeWidgetCacheEntry(snapshot);
+      if (opts.refresh && !cachePersisted) {
+        await emitWidgetErrorAndExit(targetDir, widgetCacheWriteError(), EXIT.FAILURE, {
+          json: opts.json,
+          jsonStream: opts.jsonStream,
+          elapsedMs: Math.round(performance.now() - startedAt),
+        });
+      }
+
+      if (opts.json) writeJson(snapshot);
+      else printWidgetSummary(snapshot);
+      await drainStdout();
+      exitWith(EXIT.OK);
+    } catch (err) {
+      if (cancellation.timedOut) {
+        await emitWidgetErrorAndExit(targetDir, widgetErrorForCode("timeout"), EXIT.FAILURE, {
+          json: opts.json,
+          jsonStream: opts.jsonStream,
+          elapsedMs: Math.round(performance.now() - startedAt),
+        });
+      }
+      if (cancellation.signalCancelled) {
         exitWith(EXIT.ABORTED);
       }
       throw err;
     } finally {
-      clearTimeout(timer);
-      process.off("SIGINT", onSignal);
-      process.off("SIGTERM", onSignal);
+      cancellation.dispose();
     }
   } catch (err) {
     if (err instanceof ConfigParseError) {

@@ -55,6 +55,7 @@ function runCli(
       SWEEP_CONFIG_DIR: dir("test-config"),
       XDG_CONFIG_HOME: dir("test-xdg-config"),
       XDG_CACHE_HOME: dir("test-xdg-cache"),
+      SWEEP_CACHE_DIR: dir("test-cache"),
       XDG_STATE_HOME: dir("test-xdg-state"),
       ...env,
     },
@@ -188,6 +189,8 @@ describe("CLI sweep widget", () => {
     const liveSnap = JSON.parse(live.stdout) as WidgetSnapshot;
     expect(liveSnap.source).toBe("live");
     expect(liveSnap.projectsSummary?.reclaimableBytes).toBeGreaterThan(0);
+    expect(existsSync(dir("test-cache", "widget-v1.json"))).toBe(true);
+    expect(existsSync(dir("test-xdg-cache", "sweep", "widget-v1.json"))).toBe(false);
 
     // Delete artifacts on disk to prove --cache-only does NOT rescan
     rmSync(join(workspace, "idle-app", "node_modules"), { recursive: true, force: true });
@@ -321,6 +324,51 @@ describe("CLI sweep widget", () => {
 
     const zeroTimeout = runCli(["widget", tmpDir, "--timeout", "0s", "--json"]);
     expect(zeroTimeout.exitCode).toBe(2);
+
+    const overflowingTimeout = runCli(["widget", tmpDir, "--timeout", "25d", "--json"]);
+    expect(overflowingTimeout.exitCode).toBe(2);
+  });
+
+  test("explicit --refresh reports cache persistence failure in JSON and stream modes", () => {
+    if (process.platform === "win32") return;
+
+    const workspace = dir("refresh-cache-failure-workspace");
+    seedProjectsTree(workspace);
+    const cacheDir = dir("readonly-widget-cache");
+    mkdirSync(cacheDir, { recursive: true });
+    chmodSync(cacheDir, 0o555);
+
+    try {
+      const jsonRes = runCli(["widget", workspace, "--refresh", "--json", "--engine", "js"], {
+        SWEEP_CACHE_DIR: cacheDir,
+      });
+      expect(jsonRes.exitCode).toBe(4);
+      const jsonSnap = JSON.parse(jsonRes.stdout) as WidgetSnapshot;
+      expect(validateSnapshot(jsonSnap)).toBe(true);
+      expect(jsonSnap.state).toBe("error");
+      expect(jsonSnap.error?.code).toBe("scan_failed");
+      expect(jsonSnap.error?.message).toContain("could not save the widget cache");
+
+      const streamRes = runCli(
+        ["widget", workspace, "--refresh", "--json-stream", "--engine", "js"],
+        { SWEEP_CACHE_DIR: cacheDir },
+      );
+      expect(streamRes.exitCode).toBe(4);
+      const events = streamRes.stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as WidgetEvent);
+      for (const event of events) expect(validateEvent(event)).toBe(true);
+      const lastEvent = events.at(-1);
+      expect(lastEvent?.type).toBe("widget_error");
+      if (lastEvent?.type === "widget_error") {
+        expect(lastEvent.error.code).toBe("scan_failed");
+        expect(lastEvent.error.message).toContain("could not save the widget cache");
+      }
+    } finally {
+      chmodSync(cacheDir, 0o700);
+    }
   });
 
   test("receipt with unknown extra fields yields a schema-valid snapshot and still refreshes L4 cache", () => {
