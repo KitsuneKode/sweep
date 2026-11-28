@@ -885,13 +885,21 @@ fn read_stdin_if_present() -> Result<Option<String>, CliFailure> {
 }
 
 fn run_apply() -> Result<(), CliFailure> {
-    install_apply_control()?;
     // arg(), not env::args(): args() panics on non-UTF-8 argv - a mangled
     // argument must produce an invalid_input error, not an abort.
-    if arg(2)?.as_deref() == Some("--json-control") {
+    let mode = arg(2)?;
+    let hosted_control = matches!(
+        mode.as_deref(),
+        Some("--json-control") | Some("--json-control-worker")
+    ) && std::env::var("SWEEP_HOST_LIVENESS_REQUIRED")
+        .ok()
+        .as_deref()
+        == Some("1");
+    install_apply_control(hosted_control)?;
+    if mode.as_deref() == Some("--json-control") {
         return run_apply_controlled();
     }
-    if arg(2)?.as_deref() == Some("--json-control-worker") {
+    if mode.as_deref() == Some("--json-control-worker") {
         return run_apply_controlled_inner();
     }
 
@@ -927,7 +935,7 @@ extern "C" fn unix_apply_signal(_signal: libc::c_int) {
     APPLY_CANCELLED.store(true, Ordering::Release);
 }
 
-fn install_apply_control() -> Result<(), CliFailure> {
+fn install_apply_control(hosted_control: bool) -> Result<(), CliFailure> {
     #[cfg(unix)]
     {
         // SAFETY: zero is a valid initial sigaction representation on the
@@ -938,11 +946,25 @@ fn install_apply_control() -> Result<(), CliFailure> {
         // SAFETY: callback has the signal ABI and static lifetime; it only
         // stores a lock-free boolean. Pointers reference live initialized
         // storage. No borrowed pointers, allocation, locks or unwinding.
-        let failed = unsafe {
+        let mut failed = unsafe {
             libc::sigemptyset(&mut action.sa_mask) != 0
                 || libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0
-                || libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0
         };
+        if !hosted_control {
+            // Non-hosted controlled apply and direct apply still use SIGTERM
+            // as cooperative cancellation.
+            failed = failed
+                || unsafe { libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 };
+        } else {
+            // Hosted controlled apply uses the NDJSON channel for graceful
+            // cancellation. Restore SIGTERM's default explicitly because an
+            // ignored disposition would otherwise survive exec. SIGTERM must
+            // remain a fatal hard stop alongside parent death or pipe loss.
+            // SAFETY: SIG_DFL is a valid constant disposition for SIGTERM and
+            // affects only this controlled apply process.
+            failed =
+                failed || unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) } == libc::SIG_ERR;
+        }
         if failed {
             return Err(CliFailure::failure(format!(
                 "cannot install apply cancellation: {}",
@@ -951,7 +973,10 @@ fn install_apply_control() -> Result<(), CliFailure> {
         }
     }
     #[cfg(windows)]
-    install_console_control()?;
+    {
+        let _ = hosted_control;
+        install_console_control()?;
+    }
     Ok(())
 }
 

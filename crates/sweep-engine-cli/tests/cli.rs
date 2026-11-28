@@ -161,6 +161,125 @@ fn native_apply_signals_flush_a_complete_interrupted_partition() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn hosted_controlled_apply_sigterm_is_a_fatal_hard_stop() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let artifact = dir.path().join("project/node_modules");
+    std::fs::create_dir_all(&artifact).unwrap_or_else(|e| panic!("mkdir artifact: {e}"));
+    for i in 0..20_000 {
+        std::fs::write(artifact.join(format!("entry-{i:05}")), b"x")
+            .unwrap_or_else(|e| panic!("write fixture: {e}"));
+    }
+    let root = camino::Utf8Path::from_path(dir.path()).unwrap_or_else(|| panic!("path"));
+    let plan = sweep_engine::scan_to_plan_with_config(
+        root,
+        &sweep_fs::WalkConfig {
+            patterns: vec!["node_modules".to_owned()],
+            ignore: vec![],
+            depth: -1,
+        },
+        &sweep_types::SelectionPolicy {
+            mode: sweep_types::SelectionMode::All,
+            include_dangerous: true,
+        },
+        sweep_engine::ScanOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("scan: {e}"));
+
+    let mut pipe_fds = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+    assert!(pipe_fds[0] <= 1024);
+    assert_eq!(
+        unsafe { libc::fcntl(pipe_fds[1], libc::F_SETFD, libc::FD_CLOEXEC) },
+        0
+    );
+    let spawned = std::process::Command::new(assert_cmd::cargo::cargo_bin!("sweep-engine"))
+        .args(["apply", "--json-control"])
+        .env("SWEEP_HOST_LIVENESS_REQUIRED", "1")
+        .env("SWEEP_HOST_LIVENESS_FD", pipe_fds[0].to_string())
+        .env("SWEEP_HOST_PID", std::process::id().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    unsafe { libc::close(pipe_fds[0]) };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            unsafe { libc::close(pipe_fds[1]) };
+            panic!("spawn hosted controlled apply: {error}");
+        }
+    };
+
+    let mut input = child.stdin.take().unwrap_or_else(|| panic!("stdin"));
+    writeln!(input, "{}", serde_json::json!({"plan":plan}))
+        .unwrap_or_else(|e| panic!("write plan: {e}"));
+    writeln!(input, "{{\"type\":\"start\"}}").unwrap_or_else(|e| panic!("write start: {e}"));
+    let stdout = child.stdout.take().unwrap_or_else(|| panic!("stdout"));
+    let mut lines = BufReader::new(stdout).lines();
+    let mut saw_begin = false;
+    for line in lines.by_ref() {
+        let event: serde_json::Value =
+            serde_json::from_str(&line.unwrap_or_else(|e| panic!("read hosted apply event: {e}")))
+                .unwrap_or_else(|e| panic!("hosted apply event json: {e}"));
+        if event["type"] == "apply_begin" {
+            saw_begin = true;
+            break;
+        }
+    }
+    assert!(saw_begin, "hosted controlled apply did not reach deletion");
+    // SAFETY: sends SIGTERM only to this owned child PID.
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+
+    let drain = std::thread::spawn(move || {
+        for line in lines {
+            drop(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .unwrap_or_else(|e| panic!("wait hosted apply: {e}"))
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("hosted controlled apply did not exit after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drain
+        .join()
+        .unwrap_or_else(|_| panic!("drain hosted apply stdout"));
+    assert_eq!(unsafe { libc::close(pipe_fds[1]) }, 0);
+    drop(input);
+
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "hosted controlled SIGTERM must use the fatal default disposition, got {status:?}"
+    );
+    let remaining_entries = std::fs::read_dir(&artifact)
+        .unwrap_or_else(|e| panic!("read interrupted artifact: {e}"))
+        .count();
+    assert!(
+        remaining_entries > 0,
+        "fatal SIGTERM test did not stop inside the large artifact"
+    );
+}
+
 #[test]
 fn tracked_status_reports_unknown_when_index_fallback_has_no_git_on_path() {
     let root = tempdir().unwrap_or_else(|err| panic!("tempdir: {err}"));

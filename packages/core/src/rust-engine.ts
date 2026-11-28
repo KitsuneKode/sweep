@@ -447,8 +447,10 @@ const MAX_ENGINE_STDERR = 64 * 1024;
 const MAX_EVENT_LINE = 4 * 1024 * 1024;
 
 /**
- * SIGTERM first so the engine can flush; SIGKILL if it ignores the signal.
- * Leaving a live `sweep-engine` child after Ctrl+C is what hangs `sweep ui`.
+ * SIGTERM first: scan/direct/native children that handle it can flush, while
+ * hosted controlled apply intentionally treats it as the fatal hard stop.
+ * SIGKILL remains the fallback. Leaving a live `sweep-engine` child after
+ * Ctrl+C is what hangs `sweep ui`.
  */
 function terminateEngine(proc: ChildProcess): void {
   if (proc.exitCode !== null || proc.signalCode !== null) return;

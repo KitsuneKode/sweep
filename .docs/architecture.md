@@ -279,11 +279,15 @@ Both engines re-validate before deleting:
   in the host terminal process group, so Ctrl+Z stops host and engine as one
   job and `fg`/`SIGCONT` resumes both. In the hosted protocol the engine
   ignores terminal-generated SIGINT/SIGQUIT/SIGHUP and waits for the explicit
-  cancel channel instead of dying before its report; SIGTERM remains fatal and
-  scan cancellation still terminates its read-only child. Windows console
-  cancellation is installed for both native apply modes. Engines without the
-  control, plan-identity, and host-liveness capabilities are refused before
-  native apply starts; upgrade the native package or explicitly choose JS.
+  cancel channel instead of dying before its report. Hosted controlled apply
+  restores SIGTERM's default fatal disposition: graceful cancellation is the
+  NDJSON channel, while parent death, liveness-pipe loss, or SIGTERM is the
+  hard stop. Direct and non-hosted native apply keep cooperative SIGTERM
+  handling, and scan cancellation still terminates its read-only child.
+  Windows console cancellation is installed for both native apply modes.
+  Engines without the control, plan-identity, and host-liveness capabilities
+  are refused before native apply starts; upgrade the native package or
+  explicitly choose JS.
   Both engines recheck cancellation after the begin callback and before the
   destructive operation. Native size preflight polls cancellation within each
   subtree and refunds live sizing reservations on exit. A blocked filesystem
