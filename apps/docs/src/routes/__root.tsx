@@ -43,7 +43,7 @@ function Root() {
         <script
           dangerouslySetInnerHTML={{
             __html:
-              'try{var t=localStorage.getItem("sweep-theme");var d=t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",d);document.documentElement.style.colorScheme=d?"dark":"light"}catch(e){if(matchMedia("(prefers-color-scheme: dark)").matches)document.documentElement.classList.add("dark")}',
+              'try{var t=localStorage.getItem("sweep-theme");var d=t?t==="dark":matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",d);document.documentElement.classList.toggle("light",!d);document.documentElement.style.colorScheme=d?"dark":"light"}catch(e){var cd=matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",cd);document.documentElement.classList.toggle("light",!cd)}',
           }}
         />
         <HeadContent />
