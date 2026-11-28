@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -317,6 +318,80 @@ describe("CLI scan/apply", () => {
         (c) => c.path === join(wtDir, "node_modules"),
       );
       expect(worktreeCandidate?.worktreeOf).toBeDefined();
+    }
+  });
+
+  test("scan --json-stream scan_completed carries final selection matching scan --json under --idle, --select, and --include-dangerous", () => {
+    const activeProj = dir("active-proj");
+    const idleProj = dir("idle-proj");
+    mkdirSync(join(activeProj, "node_modules"), { recursive: true });
+    mkdirSync(join(activeProj, "target"), { recursive: true }); // unmarked target -> dangerous
+    mkdirSync(join(idleProj, "node_modules"), { recursive: true });
+    writeFileSync(join(activeProj, "package.json"), "{}");
+    writeFileSync(join(activeProj, "node_modules", "a.js"), "a");
+    writeFileSync(join(activeProj, "target", "notes.txt"), "n");
+    writeFileSync(join(idleProj, "package.json"), "{}");
+    writeFileSync(join(idleProj, "node_modules", "b.js"), "b");
+
+    const old = new Date(Date.now() - 45 * 86_400_000);
+    utimesSync(join(idleProj, "package.json"), old, old);
+    utimesSync(idleProj, old, old);
+
+    const policyCases: Array<{
+      args: string[];
+      expectedNames: string[];
+    }> = [
+      { args: ["--idle", "30d"], expectedNames: [join(idleProj, "node_modules")] },
+      {
+        args: ["--select", "safe"],
+        expectedNames: [join(activeProj, "node_modules"), join(idleProj, "node_modules")].sort(),
+      },
+      {
+        args: ["--select", "all", "--include-dangerous"],
+        expectedNames: [
+          join(activeProj, "node_modules"),
+          join(activeProj, "target"),
+          join(idleProj, "node_modules"),
+        ].sort(),
+      },
+    ];
+    const engines: ReadonlyArray<"js" | "rust"> = NATIVE_CLI_AVAILABLE ? ["js", "rust"] : ["js"];
+    for (const engine of engines) {
+      const env = engine === "rust" ? { SWEEP_ENGINE_PATH: LOCAL_RUST_ENGINE } : {};
+      for (const { args: extraArgs, expectedNames } of policyCases) {
+        const jsonRun = runCli(["scan", tmpDir, "--json", "--engine", engine, ...extraArgs], env);
+        expect(jsonRun.exitCode).toBe(0);
+        const plan = JSON.parse(jsonRun.stdout) as ScanPlan;
+
+        const streamRun = runCli(
+          ["scan", tmpDir, "--json-stream", "--engine", engine, ...extraArgs],
+          env,
+        );
+        expect(streamRun.exitCode).toBe(0);
+        const events = streamRun.stdout
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as ScanEvent);
+        const finalById = new Map<string, ScanPlan["candidates"][number]>();
+        for (const event of events) {
+          if (event.type === "candidate_found" || event.type === "candidate_updated") {
+            finalById.set(event.candidate.id, event.candidate);
+          }
+        }
+        const completed = events.at(-1);
+        expect(completed?.type).toBe("scan_completed");
+        if (completed?.type === "scan_completed") {
+          expect(completed.summary.selectedCount).toBe(plan.summary.selectedCount);
+          expect([...(completed.summary.selectedCandidateIds ?? [])].sort()).toEqual(
+            [...plan.selectedCandidateIds].sort(),
+          );
+          const selectedPaths = (completed.summary.selectedCandidateIds ?? [])
+            .map((id) => finalById.get(id)?.path)
+            .filter((p): p is string => p !== undefined)
+            .sort();
+          expect(selectedPaths).toEqual(expectedNames);
+        }
+      }
     }
   });
 

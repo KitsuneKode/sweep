@@ -130,7 +130,30 @@ describe("protocol package", () => {
     expect(PROTOCOL_SHARED_SCHEMA.$defs.selectionPolicy).toBeDefined();
     expect(PROTOCOL_SHARED_SCHEMA.$defs.pathFailure).toBeDefined();
     expect(PROTOCOL_SHARED_SCHEMA.$defs.scanCandidate).toBeDefined();
+    expect(
+      PROTOCOL_SHARED_SCHEMA.$defs.scanCompletedSummary.properties.selectedCount,
+    ).toBeDefined();
+    expect(
+      PROTOCOL_SHARED_SCHEMA.$defs.scanCompletedSummary.properties.selectedCandidateIds,
+    ).toBeDefined();
     expect(SCAN_EVENT_SCHEMA.title).toBe("ScanEvent");
     expect(SCAN_EVENT_SCHEMA.oneOf).toBeDefined();
+  });
+
+  test("supports final selection fields on scan_completed summary", () => {
+    const event: ScanEvent = {
+      type: "scan_completed",
+      summary: {
+        candidateCount: 2,
+        estimatedTotalBytes: 84,
+        scannedDirs: 4,
+        selectedCount: 1,
+        selectedCandidateIds: ["cand_1"],
+      },
+    };
+    if (event.type === "scan_completed") {
+      expect(event.summary.selectedCount).toBe(1);
+      expect(event.summary.selectedCandidateIds).toEqual(["cand_1"]);
+    }
   });
 });

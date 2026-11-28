@@ -364,6 +364,13 @@ export interface ScanCompletedEvent {
     /** True when byte estimates are exact - absent on older producers. */
     exact?: boolean;
     /**
+     * Authoritative selection count and candidate IDs after enrichment and `--idle`
+     * filtering - matches `ScanPlan.summary.selectedCount` and `ScanPlan.selectedCandidateIds`.
+     * Absent on pre-enrichment engine streams and older producers.
+     */
+    selectedCount?: number;
+    selectedCandidateIds?: string[];
+    /**
      * Wall-clock scan time in milliseconds - absent on older producers and on
      * non-streaming paths that don't time the walk.
      */
