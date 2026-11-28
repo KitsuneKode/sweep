@@ -16,6 +16,7 @@ the options supported by your installed version.
 | `sweep clean .` or `sweep .`     | Scans, selects, confirms, and applies           |
 | `sweep inspect --plan plan.json` | Reviews a saved plan without applying           |
 | `sweep apply --plan plan.json`   | Validates and applies a saved plan              |
+| `sweep apply-unlock`             | Removes only proven-stale apply locks           |
 | `sweep init .`                   | Creates a starter `.sweeprc`                    |
 | `sweep doctor .`                 | Reports configuration, environment and dry scan |
 | `sweep stats`                    | Shows retained cleanup history                  |

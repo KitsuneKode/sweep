@@ -182,7 +182,9 @@ that candidate was not scheduled. If the process is killed or its result becomes
 uncertain, use `recover --journal PATH --json`, inspect disk, then request a new
 reviewed plan. Recovery never retries or releases a lock. A running PID in a
 recovery observation is advisory; PID reuse and detached children prevent safe
-automatic stale-lock removal.
+automatic stale-lock removal. If a human inspection proves the session is dead,
+`sweep apply-unlock` removes only lock owners proven stale from host, boot,
+user, pid, and destructive-child evidence; it never deletes uncertain locks.
 
 Run under the project owner's normal account. Sweep does not request elevated
 privileges. Do not give an agent unrestricted root access to bypass permission,

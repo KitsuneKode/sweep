@@ -57,6 +57,8 @@ function runCli(
     env: {
       ...process.env,
       SWEEP_CONFIG_DIR: dir("test-config"),
+      SWEEP_FAULT_INJECTION: "1",
+      SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
       ...env,
     },
   });
@@ -78,7 +80,12 @@ describe("CLI scan/apply", () => {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, SWEEP_CONFIG_DIR: dir("test-config") },
+      env: {
+        ...process.env,
+        SWEEP_CONFIG_DIR: dir("test-config"),
+        SWEEP_FAULT_INJECTION: "1",
+        SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
+      },
     });
     const stderr = new Response(proc.stderr).text();
     try {
@@ -137,7 +144,12 @@ describe("CLI scan/apply", () => {
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, SWEEP_CONFIG_DIR: dir("test-config") },
+        env: {
+          ...process.env,
+          SWEEP_CONFIG_DIR: dir("test-config"),
+          SWEEP_FAULT_INJECTION: "1",
+          SWEEP_APPLY_AUTHORITY_DIR: dir("test-authority"),
+        },
       });
       const stderr = new Response(proc.stderr).text();
       try {
@@ -681,7 +693,12 @@ test.skipIf(process.platform === "win32")(
       cwd: REPO_ROOT,
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, SWEEP_CONFIG_DIR: dir("config") },
+      env: {
+        ...process.env,
+        SWEEP_CONFIG_DIR: dir("config"),
+        SWEEP_FAULT_INJECTION: "1",
+        SWEEP_APPLY_AUTHORITY_DIR: dir("authority"),
+      },
     });
     expect({
       exitCode: proc.exitCode,

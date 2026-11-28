@@ -12,6 +12,7 @@ import { writeJson, drainStdout } from "./handlers/shared.js";
 import { setFatalErrorJsonMode, EXIT, exitWith, handleFatalError } from "./errors.js";
 import type { CliOptions } from "@kitsunekode/sweep-protocol";
 import { handleApply } from "./handlers/apply.js";
+import { handleApplyUnlock } from "./handlers/apply-unlock.js";
 import { handleClean } from "./handlers/clean.js";
 import { handleCompletions } from "./handlers/completions.js";
 import { handleDoctor } from "./handlers/doctor.js";
@@ -311,6 +312,14 @@ export function makeProgram(): Command {
     .option("--json", "Emit JSON recovery observations", false)
     .action(function (this: Command) {
       void handleRecover(this.optsWithGlobals<CliOptions & { journal: string; json?: boolean }>());
+    });
+
+  program
+    .command("apply-unlock")
+    .description("Remove only apply locks whose owners are proven stale")
+    .option("--json", "Emit JSON apply-lock cleanup observations", false)
+    .action(function (this: Command) {
+      void handleApplyUnlock(this.optsWithGlobals<CliOptions & { json?: boolean }>());
     });
 
   program

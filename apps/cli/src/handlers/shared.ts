@@ -846,6 +846,10 @@ export async function executePlanDeletion(
       removedEntries = count;
       paintDeletion(false);
     },
+    onEngineSpawn: (pid: number, executable: string) => {
+      if (!session) throw new Error("Apply session is unavailable for native child registration");
+      session.recordChildProcess(pid, executable);
+    },
   };
 
   if (options.onProgress || process.stderr.isTTY) paintDeletion();

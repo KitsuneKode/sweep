@@ -1,4 +1,4 @@
-import { readApplyLockStatus } from "@kitsunekode/sweep-core/apply-session";
+import { readApplyLockStatuses } from "@kitsunekode/sweep-core/apply-session";
 import { readFilesystemIdentity } from "@kitsunekode/sweep-core/filesystem-identity";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -168,7 +168,20 @@ export async function collectDoctorChecks(
     }
   }
 
-  const lock = readApplyLockStatus();
+  const applyLocks = readApplyLockStatuses();
+  const lockHeld = applyLocks.length > 0;
+  const lockSummary =
+    applyLocks.length === 0
+      ? "available"
+      : `${applyLocks.length} lock(s): ${applyLocks
+          .slice(0, 3)
+          .map(
+            (lock) =>
+              `${lock.lockPath} · ${lock.owner ? `host PID ${lock.owner.pid}: ${lock.processStatus}` : (lock.detail ?? "owner unknown")}`,
+          )
+          .join(
+            " ; ",
+          )}${applyLocks.length > 3 ? ` ; +${applyLocks.length - 3} more` : ""}. Inspect recovery before manual cleanup; a child may outlive the host.`;
   const rootIdentity = readFilesystemIdentity(targetDir);
   const targetOk = targetIsDirectory(targetDir);
   const configOk = configLoadError === undefined && configValidity.ok;
@@ -178,11 +191,9 @@ export async function collectDoctorChecks(
   return [
     {
       name: "apply_lock",
-      ok: !lock.held,
-      detail: !lock.held
-        ? "available"
-        : `${lock.lockPath} · ${lock.owner ? `host PID ${lock.owner.pid}: ${lock.processStatus}; journal ${lock.owner.journalPath}` : (lock.detail ?? "owner unknown")}. Inspect recovery before manual cleanup; a child may outlive the host.`,
-      ...(lock.held
+      ok: !lockHeld,
+      detail: lockSummary,
+      ...(lockHeld
         ? {
             reasonKind: "lock_held" as const,
             reason: "Another apply session currently holds the apply lock.",

@@ -8,16 +8,20 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  rmdirSync,
-  unlinkSync,
   writeSync,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ApplyOutcome, ApplyReport, ScanPlan } from "@kitsunekode/sweep-protocol";
 import { checkPosixTrust, sweepConfigDir } from "./config.js";
-import { ApplyRefusedError, GuardrailError } from "./guardrails.js";
+import { GuardrailError } from "./guardrails.js";
 import { assertPlanResources } from "./resource-budget.js";
 import { resolveSelectedCandidates } from "./planner.js";
+import {
+  acquireApplyAuthority,
+  applyAuthorityDir,
+  inspectApplyOwner,
+  listApplyAuthorityLocks,
+} from "./apply-authority.js";
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_LINE = 64 * 1024;
@@ -63,13 +67,16 @@ function writeAll(fd: number, data: Buffer): void {
 
 export interface ApplySession {
   journalPath: string;
+  recordChildProcess(pid: number, executable: string): void;
   finish(report: ApplyReport): void;
   close(): void;
 }
 
-/** All CLI applies sharing a config directory serialize, including overlapping
- * scan roots. Stale locks are never guessed safe: a detached native child may
- * outlive its host. External filesystem writers do not participate in this lock. */
+/** CLI applies register their canonical target in the per-user shared apply
+ * authority. Exact and ancestor/descendant overlaps conflict across config
+ * directories; disjoint targets may run concurrently. Stale locks are never
+ * guessed safe: a detached native child may outlive its host. External
+ * filesystem writers do not participate in this cooperative lock. */
 export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: string): ApplySession {
   assertPlanResources(plan);
   const selected = resolveSelectedCandidates(plan);
@@ -77,21 +84,14 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
   privateDirectory(root);
   const journals = join(root, "journals");
   privateDirectory(journals);
-  const lock = join(root, "apply.lock");
-  try {
-    mkdirSync(lock, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      throw new ApplyRefusedError(
-        `Another apply or an unresolved crashed session holds the apply lock: ${lock}. Inspect its journal before retrying. Nothing removed by this request.`,
-        "apply_busy",
-      );
-    }
-    throw error;
-  }
-  const ownedLock = lstatSync(lock, { bigint: true });
   const sessionId = randomUUID();
   const journalPath = join(journals, `${Date.now()}-${sessionId}.jsonl`);
+  const lease = acquireApplyAuthority(
+    plan.targetDir,
+    sessionId,
+    journalPath,
+    engine === "rust" ? "rust" : "js",
+  );
   let fd: number | undefined;
   let bytes = 0;
   let finished = false;
@@ -118,26 +118,7 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
         return;
       }
     }
-    try {
-      const current = lstatSync(lock, { bigint: true });
-      if (
-        current.isSymbolicLink() ||
-        current.dev !== ownedLock.dev ||
-        current.ino !== ownedLock.ino
-      )
-        return;
-      // Never recursively remove a replaced or occupied lock directory.
-      try {
-        unlinkSync(join(lock, "owner.json"));
-      } catch (error) {
-        // Creation can fail before owner.json exists; the owned empty lock
-        // must still be released. Other errors leave it for inspection.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      rmdirSync(lock);
-    } catch {
-      /* Leave an uncertain lock for inspection. */
-    }
+    lease.release();
   };
   try {
     fd = openSync(
@@ -145,19 +126,6 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
       0o600,
     );
-    const owner = openSync(join(lock, "owner.json"), "wx", 0o600);
-    try {
-      writeAll(
-        owner,
-        Buffer.from(
-          JSON.stringify({ sessionId, pid: process.pid, journalPath, targetDir: plan.targetDir }),
-        ),
-      );
-      fsyncSync(owner);
-    } finally {
-      closeSync(owner);
-    }
-    syncDirectory(lock);
     syncDirectory(root);
     append({
       type: "intent",
@@ -181,6 +149,9 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
     syncDirectory(journals);
     return {
       journalPath,
+      recordChildProcess(pid: number, executable: string) {
+        lease.recordChildProcess(pid, executable);
+      },
       finish(report) {
         if (finished) throw new Error("Apply journal already completed");
         const known = new Set(selected.map((c) => c.id));
@@ -218,84 +189,42 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
 export interface ApplyLockStatus {
   held: boolean;
   lockPath: string;
+  kind?: "registry" | "apply" | "invalid";
   ageMs?: number;
-  owner?: { sessionId: string; pid: number; journalPath: string; targetDir: string };
+  owner?: { sessionId: string; pid: number; journalPath?: string; targetDir?: string };
   processStatus?: "running" | "not_found" | "unknown";
   detail?: string;
 }
 
 /** A diagnostic observation, never permission to remove a lock. PIDs may be
  * reused and a native child may outlive the host recorded in owner.json. */
-export function readApplyLockStatus(): ApplyLockStatus {
-  const lockPath = join(sweepConfigDir(), "apply.lock");
-  let meta;
-  try {
-    meta = lstatSync(lockPath, { bigint: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { held: false, lockPath };
-    return { held: true, lockPath, detail: "Cannot inspect apply lock" };
-  }
-  const status: ApplyLockStatus = {
-    held: true,
-    lockPath,
-    ageMs: Math.max(0, Date.now() - Number(meta.mtimeMs)),
-  };
-  if (!meta.isDirectory() || meta.isSymbolicLink())
-    return { ...status, detail: "Unsafe apply lock directory" };
-  let fd: number | undefined;
-  try {
-    const ownerPath = join(lockPath, "owner.json");
-    const before = lstatSync(ownerPath, { bigint: true });
-    if (!before.isFile() || before.isSymbolicLink()) throw new Error("unsafe owner file");
-    fd = openSync(
-      ownerPath,
-      constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0),
-    );
-    const ownerMeta = fstatSync(fd, { bigint: true });
-    if (ownerMeta.dev !== before.dev || ownerMeta.ino !== before.ino || ownerMeta.size > 4096n)
-      throw new Error("owner file changed or oversized");
-    const bytes = Buffer.alloc(Number(ownerMeta.size));
-    let offset = 0;
-    while (offset < bytes.length) {
-      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!n) throw new Error("short owner read");
-      offset += n;
-    }
-    const current = lstatSync(lockPath, { bigint: true });
-    if (current.dev !== meta.dev || current.ino !== meta.ino || current.isSymbolicLink())
-      throw new Error("lock changed");
-    const owner = JSON.parse(bytes.toString("utf8"));
-    if (
-      typeof owner.sessionId !== "string" ||
-      owner.sessionId.length > 64 ||
-      !Number.isSafeInteger(owner.pid) ||
-      owner.pid <= 0 ||
-      owner.pid > 0x7fffffff ||
-      typeof owner.journalPath !== "string" ||
-      !isAbsolute(owner.journalPath) ||
-      typeof owner.targetDir !== "string" ||
-      !isAbsolute(owner.targetDir)
-    )
-      throw new Error("invalid owner record");
+export function readApplyLockStatuses(): ApplyLockStatus[] {
+  return listApplyAuthorityLocks().map((applyLock) => {
+    const status: ApplyLockStatus = { held: true, lockPath: applyLock.path, kind: applyLock.kind };
+    try {
+      status.ageMs = Math.max(0, Date.now() - lstatSync(applyLock.path).mtimeMs);
+    } catch {}
+    if (!applyLock.owner)
+      return { ...status, detail: applyLock.detail ?? "Apply owner record unavailable or invalid" };
+    const owner = applyLock.owner;
+    if (owner.kind === "apply" && (!owner.journalPath || !owner.targetDir))
+      return { ...status, detail: "Apply owner record unavailable or invalid" };
     status.owner = {
       sessionId: owner.sessionId,
       pid: owner.pid,
-      journalPath: owner.journalPath,
-      targetDir: owner.targetDir,
+      ...(owner.journalPath ? { journalPath: owner.journalPath } : {}),
+      ...(owner.targetDir ? { targetDir: owner.targetDir } : {}),
     };
-    try {
-      process.kill(owner.pid, 0);
-      status.processStatus = "running";
-    } catch (error) {
-      status.processStatus =
-        (error as NodeJS.ErrnoException).code === "ESRCH" ? "not_found" : "unknown";
-    }
+    status.processStatus = inspectApplyOwner(owner);
     return status;
-  } catch {
-    return { ...status, detail: "Apply owner record unavailable or invalid" };
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+  });
+}
+
+export function readApplyLockStatus(): ApplyLockStatus {
+  const locks = readApplyLockStatuses();
+  const lock = locks.find((entry) => entry.kind === "apply") ?? locks[0];
+  if (!lock) return { held: false, lockPath: join(applyAuthorityDir(), "sessions") };
+  return lock;
 }
 
 export interface RecoveredApplyJournal {
@@ -434,11 +363,15 @@ export function recoverApplyJournal(path: string): RecoveredApplyJournal {
           ? "unknown"
           : "unattempted";
     }
-    const lock = readApplyLockStatus();
-    const activeSession =
-      lock.owner && resolve(lock.owner.journalPath) === resolve(path)
-        ? { pid: lock.owner.pid, processStatus: lock.processStatus ?? ("unknown" as const) }
-        : undefined;
+    const authorityLock = listApplyAuthorityLocks().find(
+      (lock) => lock.owner?.journalPath && resolve(lock.owner.journalPath) === resolve(path),
+    );
+    const activeSession = authorityLock?.owner
+      ? {
+          pid: authorityLock.owner.pid,
+          processStatus: inspectApplyOwner(authorityLock.owner),
+        }
+      : undefined;
     return {
       ...(activeSession ? { activeSession } : {}),
       journalPath: path,

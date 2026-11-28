@@ -5,27 +5,47 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beginApplySession, recoverApplyJournal, readApplyLockStatus } from "./apply-session.js";
+import {
+  beginApplySession,
+  recoverApplyJournal,
+  readApplyLockStatus,
+  readApplyLockStatuses,
+} from "./apply-session.js";
 import { scanToPlan } from "./engine.js";
 import { DEFAULT_CONFIG } from "./config.js";
 
 const roots: string[] = [];
 const oldConfig = process.env.SWEEP_CONFIG_DIR;
+const oldAuthority = process.env.SWEEP_APPLY_AUTHORITY_DIR;
+const oldFault = process.env.SWEEP_FAULT_INJECTION;
+const oldHost = process.env.SWEEP_APPLY_HOST_ID;
+const oldBoot = process.env.SWEEP_APPLY_BOOT_ID;
 afterEach(() => {
   if (oldConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
   else process.env.SWEEP_CONFIG_DIR = oldConfig;
+  if (oldAuthority === undefined) delete process.env.SWEEP_APPLY_AUTHORITY_DIR;
+  else process.env.SWEEP_APPLY_AUTHORITY_DIR = oldAuthority;
+  if (oldFault === undefined) delete process.env.SWEEP_FAULT_INJECTION;
+  else process.env.SWEEP_FAULT_INJECTION = oldFault;
+  if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
+  else process.env.SWEEP_APPLY_HOST_ID = oldHost;
+  if (oldBoot === undefined) delete process.env.SWEEP_APPLY_BOOT_ID;
+  else process.env.SWEEP_APPLY_BOOT_ID = oldBoot;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "sweep-session-"));
   roots.push(root);
   process.env.SWEEP_CONFIG_DIR = join(root, "config");
+  process.env.SWEEP_FAULT_INJECTION = "1";
+  process.env.SWEEP_APPLY_AUTHORITY_DIR = join(root, "authority");
   mkdirSync(join(root, "project", "node_modules"), { recursive: true });
   writeFileSync(join(root, "project", "node_modules", "keep"), "data");
   return (await scanToPlan(join(root, "project"), DEFAULT_CONFIG)).plan;
@@ -39,7 +59,7 @@ test("an unfinished durable intent recovers as unknown and never retries deletio
     expect(recovered.complete).toBe(false);
     expect(recovered.candidates.map((c) => c.status)).toEqual(["unknown"]);
     expect(readFileSync(join(plan.candidates[0]!.path, "keep"), "utf8")).toBe("data");
-    expect(() => beginApplySession(plan, "rust")).toThrow("apply lock");
+    expect(() => beginApplySession(plan, "rust")).toThrow("overlaps this canonical target");
   } finally {
     session.close();
   }
@@ -120,13 +140,16 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 );
 
 test("lock diagnostics report the live owner without releasing or replaying it", async () => {
+  process.env.SWEEP_APPLY_HOST_ID = "machine:apply-session-test-host";
+  process.env.SWEEP_APPLY_BOOT_ID = "apply-session-test-boot";
   const plan = await fixture();
   expect(readApplyLockStatus().held).toBe(false);
   const session = beginApplySession(plan, "js");
   try {
+    const expectedStatus = "running";
     expect(readApplyLockStatus()).toMatchObject({
       held: true,
-      processStatus: "running",
+      processStatus: expectedStatus,
       owner: {
         pid: process.pid,
         targetDir: plan.targetDir,
@@ -135,13 +158,49 @@ test("lock diagnostics report the live owner without releasing or replaying it",
     });
     expect(recoverApplyJournal(session.journalPath).activeSession).toMatchObject({
       pid: process.pid,
-      processStatus: "running",
+      processStatus: expectedStatus,
     });
-    expect(existsSync(join(process.env.SWEEP_CONFIG_DIR!, "apply.lock"))).toBe(true);
+    expect(
+      readdirSync(join(process.env.SWEEP_APPLY_AUTHORITY_DIR!, "sessions")).some((name) =>
+        name.endsWith(".lock"),
+      ),
+    ).toBe(true);
   } finally {
     session.close();
   }
   expect(readApplyLockStatus().held).toBe(false);
+});
+
+test("registry lock diagnostics do not require apply-only owner fields", async () => {
+  process.env.SWEEP_APPLY_HOST_ID = "machine:apply-session-test-host";
+  process.env.SWEEP_APPLY_BOOT_ID = "apply-session-test-boot";
+  const plan = await fixture();
+  const session = beginApplySession(plan, "js");
+  try {
+    const authority = process.env.SWEEP_APPLY_AUTHORITY_DIR!;
+    const sessionLock = readdirSync(join(authority, "sessions")).find((name) =>
+      name.endsWith(".lock"),
+    )!;
+    const owner = JSON.parse(
+      readFileSync(join(authority, "sessions", sessionLock, "owner.json"), "utf8"),
+    ) as Record<string, unknown>;
+    owner.kind = "registry";
+    delete owner.journalPath;
+    delete owner.targetDir;
+    const registryLock = join(authority, "registry.lock");
+    writeFileSync(registryLock, JSON.stringify(owner), { mode: 0o600 });
+
+    const status = readApplyLockStatuses().find((lock) => lock.kind === "registry");
+    expect(status).toMatchObject({
+      processStatus: "running",
+      owner: { pid: process.pid, sessionId: owner.sessionId },
+    });
+    expect(status?.detail).toBeUndefined();
+    expect(status?.owner?.journalPath).toBeUndefined();
+    expect(status?.owner?.targetDir).toBeUndefined();
+  } finally {
+    session.close();
+  }
 });
 
 test.skipIf(process.platform === "win32")(

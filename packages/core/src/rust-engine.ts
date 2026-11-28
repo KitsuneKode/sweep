@@ -494,17 +494,27 @@ async function runEngineAsync(
     detached: options.cooperativeApply === true && process.platform !== "win32",
   });
 
-  if (options.verifySpawned && proc.pid !== undefined) {
-    try {
-      options.verifySpawned(proc.pid);
-    } catch (error) {
-      // Nothing has been written to stdin: the child never saw the request.
-      proc.on("error", () => {});
+  let missingSpawnPid = false;
+  if (options.verifySpawned) {
+    if (proc.pid === undefined) {
+      // Do not write a destructive request to a process whose image cannot be
+      // re-checked. Preserve the asynchronous spawn error so ENOENT and the
+      // binary path remain diagnosable; the close path is only a fallback.
+      missingSpawnPid = true;
       proc.stdin.on("error", () => {});
       proc.kill("SIGKILL");
       proc.stdin.destroy();
-      throw error;
-    }
+    } else
+      try {
+        options.verifySpawned(proc.pid);
+      } catch (error) {
+        // Nothing has been written to stdin: the child never saw the request.
+        proc.on("error", () => {});
+        proc.stdin.on("error", () => {});
+        proc.kill("SIGKILL");
+        proc.stdin.destroy();
+        throw error;
+      }
   }
 
   return await new Promise<string>((resolvePromise, rejectPromise) => {
@@ -621,6 +631,16 @@ async function runEngineAsync(
     proc.on("close", (code) => {
       void consumerWork.then(() => {
         if (settled) return;
+        if (missingSpawnPid) {
+          settle(() =>
+            rejectPromise(
+              new Error(
+                `failed to spawn rust engine at ${binary}: rust engine process id unavailable for identity verification`,
+              ),
+            ),
+          );
+          return;
+        }
         if (options.signal?.aborted && !options.cooperativeApply) {
           settle(() => resolvePromise(stdout));
           return;
@@ -652,7 +672,7 @@ async function runEngineAsync(
       });
     });
 
-    if (stdin !== undefined) {
+    if (stdin !== undefined && !missingSpawnPid) {
       // Engine exiting early (bad config, bad args) can close the pipe while a
       // large payload is mid-write; swallow EPIPE here so the close-handler's
       // stderr-based error is what surfaces instead of an unhandled 'error'.
@@ -780,6 +800,7 @@ export async function applyPlanViaRust(
   onBegin?: (id: string) => void,
   onPreparing?: (id: string, completed: number, total: number) => void,
   onActivity?: (id: string, removedEntries: number) => void,
+  onEngineSpawn?: (pid: number, executable: string) => void,
 ): Promise<ApplyReport> {
   if (maxSizeBytes !== undefined && (!Number.isSafeInteger(maxSizeBytes) || maxSizeBytes < 0))
     throw new GuardrailError("Invalid native size ceiling; expected a nonnegative safe integer");
@@ -986,6 +1007,15 @@ export async function applyPlanViaRust(
             assertSpawnedEngine(pid, engine);
           } catch (error) {
             throw engineIdentityRefusal(error);
+          }
+          try {
+            onEngineSpawn?.(pid, engine.path);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(
+              `failed to register destructive native child in the apply authority: ${message}`,
+              { cause: error },
+            );
           }
         },
       },

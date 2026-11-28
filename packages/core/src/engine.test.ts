@@ -647,7 +647,6 @@ test("rust: an unavailable binary refuses before deletion and preserves the plan
 test.skipIf(process.platform === "win32")(
   "rust: an older engine cannot silently omit identity enforcement",
   async () => {
-    const { chmodSync } = await import("node:fs");
     mkdirSync(dir("node_modules"));
     const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
     const binary = dir("old-engine");
@@ -736,6 +735,47 @@ test.skipIf(process.platform === "win32")(
     });
     expect(existsSync(started)).toBe(false);
     expect(existsSync(dir("checked-engine-started"))).toBe(false);
+    expect(existsSync(dir("node_modules"))).toBe(true);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "rust: destructive child registration failure is fatal before input and is not an engine repair error",
+  async () => {
+    mkdirSync(dir("node_modules"));
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const binary = dir("engine");
+    const inputSeen = dir("engine-input-seen");
+    writeFileSync(
+      binary,
+      `#!/usr/bin/env bun
+import {writeFileSync} from "node:fs";
+const arg = process.argv[2];
+if (arg === "--capabilities") {
+  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.exit(0);
+}
+if (arg === "apply") {
+  process.stdin.on("data", () => writeFileSync(${JSON.stringify(inputSeen)}, "input"));
+  setTimeout(() => process.exit(4), 1000);
+} else process.exit(4);
+`,
+    );
+    chmodSync(binary, 0o700);
+    await withEngine(binary, async () => {
+      const error = await applyPlanWithBackend(plan, "rust", {
+        onEngineSpawn: () => {
+          throw new Error("authority owner write failed");
+        },
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain(
+        "failed to register destructive native child in the apply authority",
+      );
+      expect((error as Error).message).toContain("authority owner write failed");
+      expect((error as { refusalCode?: unknown }).refusalCode).not.toBe("engine_unavailable");
+    });
+    expect(existsSync(inputSeen)).toBe(false);
     expect(existsSync(dir("node_modules"))).toBe(true);
   },
 );
