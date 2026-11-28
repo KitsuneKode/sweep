@@ -165,15 +165,7 @@ function processStartTicks(pid: number): number | undefined {
 
 function processStartTime(pid: number): string | undefined {
   try {
-    if (process.platform === "darwin") {
-      const exact = darwinProcessEvidence(pid)?.start;
-      if (exact) return exact;
-      const value = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
-        encoding: "utf8",
-        timeout: 500,
-      }).trim();
-      return value || undefined;
-    }
+    if (process.platform === "darwin") return darwinProcessEvidence(pid)?.start;
     if (process.platform === "win32") {
       const value = execFileSync(
         "powershell.exe",
@@ -197,28 +189,11 @@ function processExecutable(pid: number): string | undefined {
   try {
     if (process.platform === "darwin") {
       const exact = darwinProcessEvidence(pid)?.image;
-      if (exact) {
-        try {
-          return realpathSync(exact);
-        } catch {
-          return resolve(exact);
-        }
-      }
-      // lsof uses the Darwin process-information interfaces to report the
-      // text image. `ps comm` is only a command name and is not identity proof.
-      const output = execFileSync("lsof", ["-Fn", "-p", String(pid), "-a", "-d", "txt"], {
-        encoding: "utf8",
-        timeout: 1000,
-      });
-      const path = output
-        .split("\n")
-        .find((line) => line.startsWith("n/") || /^n[A-Za-z]:/.test(line))
-        ?.slice(1);
-      if (!path) return undefined;
+      if (!exact) return undefined;
       try {
-        return realpathSync(path);
+        return realpathSync(exact);
       } catch {
-        return resolve(path);
+        return resolve(exact);
       }
     }
     if (process.platform === "win32") {

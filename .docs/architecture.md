@@ -386,9 +386,10 @@ process-start evidence where the platform exposes it, executable path, journal
 path, target identity, and creation time. Machine and boot evidence is read
 from kernel/OS sources only; environment variables cannot override it in any
 build. Linux uses machine-id, boot_id, `/proc` start ticks, and executable
-identity. macOS uses the I/O platform UUID, boot time when available, process
-start time, and the process text-image path; Windows uses the machine GUID,
-boot time when available, process start time, and process image path. A live
+identity. macOS uses the I/O platform UUID, boot time when available,
+`proc_pidinfo(PROC_PIDTBSDINFO)` start evidence, and `proc_pidpath` image
+evidence; Windows uses the machine GUID, boot time when available,
+`GetProcessTimes`-derived start evidence, and process image path. A live
 owner or destructive child is reported only when its start and image proofs
 match; otherwise proof remains uncertain. A hostname fallback is forensic
 metadata only and never proves a shared-filesystem lock is local. Before a

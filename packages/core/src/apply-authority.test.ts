@@ -175,6 +175,19 @@ test("the default authority namespace does not depend on HOME or XDG shell overr
       const accountHome = passwd.split(":")[5]!;
       expect(first).toBe(join(accountHome, ".local", "state", "sweep", "apply-authority"));
     }
+    if (process.platform === "darwin") {
+      const username = execFileSync("/usr/bin/id", ["-un"], { encoding: "utf8" }).trim();
+      const account = execFileSync(
+        "/usr/bin/dscl",
+        [".", "-read", `/Users/${username}`, "NFSHomeDirectory"],
+        { encoding: "utf8" },
+      );
+      const accountHome = account.match(/NFSHomeDirectory:\s*(.+)/)?.[1]?.trim();
+      if (!accountHome) throw new Error(`Could not resolve macOS account home: ${account}`);
+      expect(first).toBe(
+        join(accountHome, "Library", "Application Support", "sweep", "apply-authority"),
+      );
+    }
   } finally {
     for (const [key, value] of [
       ["SWEEP_APPLY_AUTHORITY_DIR", saved.override],
