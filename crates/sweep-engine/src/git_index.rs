@@ -190,17 +190,14 @@ fn is_real_directory(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.is_dir() || meta.is_symlink() {
-        return false;
-    }
     #[cfg(windows)]
-    {
+    let reparse_point = {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
-    }
-    true
+        meta.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse_point = false;
+    meta.is_dir() && !meta.is_symlink() && !reparse_point
 }
 
 fn has_dot_git(dir: &Path) -> bool {
