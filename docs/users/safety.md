@@ -226,10 +226,18 @@ estimate refusal creates no apply journal. Missing or inconsistent final reports
 still block another apply until rescan. `doctor --json` reports held apply locks,
 and recovery cross-references the journal with its recorded owner. Neither
 command automatically unlocks a crashed session. After inspecting the journal
-and target, `sweep apply-unlock` is the explicit guided cleanup: it removes only
-locks whose host, boot, user, pid, and destructive-child evidence proves the
-owner is gone. Cross-host, different-user, live, suspended, reused-pid, malformed,
-or otherwise uncertain locks are kept and reported.
+and target, `sweep apply-unlock` is the explicit guided cleanup. For a readable,
+valid owner record it removes the lock only when host, boot, user, Linux
+PID-namespace, pid, process-start, executable, and destructive-child evidence
+applicable to that record proves the owner is gone. It can also remove an
+incomplete session lock directory only when `owner.json` is confirmed absent
+and the directory is older than the acquire grace period. It never treats an
+unreadable, torn, or malformed `owner.json` as absent; those locks are kept and
+reported for manual inspection. Ownerless or corrupt registry mutexes are also
+kept for manual inspection because the current protocol publishes registry
+ownership atomically. Cross-host, different-user, live, suspended, reused-pid,
+wrong-namespace, malformed, unreadable, or otherwise uncertain locks are kept
+and reported.
 
 Pause builds, package installs and sync tools inside artifacts being removed.
 Candidate and ancestor identities are rechecked; interior contents are not a

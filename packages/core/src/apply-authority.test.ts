@@ -7,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   renameSync,
-  rmdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -22,11 +21,14 @@ import {
   applyAuthorityDir,
   listApplyAuthorityLocks,
   removeProvenStaleApplyLocks,
+  setCleanupTombstonePauseForTest,
   setMountInfoTableForTest,
+  setSyncDirHookForTest,
   setSupplementalApplyAuthorityDirsForTest,
   type ApplyOwnerIdentity,
 } from "./apply-authority.js";
 import { beginApplySession } from "./apply-session.js";
+import { isApplyRefusedError } from "./guardrails.js";
 import { scanToPlan } from "./engine.js";
 import { DEFAULT_CONFIG } from "./config.js";
 
@@ -49,6 +51,8 @@ afterEach(() => {
   else process.env.SWEEP_APPLY_BOOT_ID = oldBoot;
   setSupplementalApplyAuthorityDirsForTest(undefined);
   setMountInfoTableForTest(undefined);
+  setSyncDirHookForTest(undefined);
+  setCleanupTombstonePauseForTest(undefined);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -151,6 +155,25 @@ function spawnHolder(
       child.kill(signal);
     },
   };
+}
+
+async function deadOwnerFor(
+  root: string,
+  target: string,
+  kind: ApplyOwnerIdentity["kind"],
+): Promise<ApplyOwnerIdentity> {
+  const holder = spawnHolder(root, target);
+  await holder.acquired();
+  holder.kill("SIGKILL");
+  await holder.exit();
+  const lock = onlyOwner(root);
+  const owner = {
+    ...lock.owner,
+    kind,
+    sessionId: randomUUID(),
+  } as ApplyOwnerIdentity;
+  rmSync(lock.path, { recursive: true, force: true });
+  return owner;
 }
 
 function probeUserNamespaceMounts(): boolean {
@@ -630,6 +653,27 @@ test("a rust owner is removable only after every registered destructive child is
   expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
 }, 10_000);
 
+test.skipIf(process.platform !== "linux")(
+  "a different pid namespace never proves an owner absent",
+  async () => {
+    const root = fixture();
+    const target = join(root, "project");
+    await planFor(target);
+    const holder = spawnHolder(root, target);
+    await holder.acquired();
+    holder.kill("SIGKILL");
+    await holder.exit();
+    const lock = onlyOwner(root);
+    expect(lock.owner.pidNamespace).toBeDefined();
+    lock.owner.pidNamespace = "1:2";
+    writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+    const result = removeProvenStaleApplyLocks();
+    expect(result.removed).toHaveLength(0);
+    expect(result.kept[0]?.reason).toBe("owner proof is uncertain");
+  },
+  10_000,
+);
+
 test("changed uid and malformed owner records remain conservative", async () => {
   const root = fixture();
   const target = join(root, "project");
@@ -647,24 +691,25 @@ test("changed uid and malformed owner records remain conservative", async () => 
   writeFileSync(join(lock.path, "owner.json"), "not json");
   const recent = removeProvenStaleApplyLocks();
   expect(recent.removed).toHaveLength(0);
-  expect(recent.kept[0]?.reason).toContain("too recent");
+  expect(recent.kept[0]?.reason).toContain("unreadable or invalid");
   const oldTime = new Date(Date.now() - 31_000);
   utimesSync(lock.path, oldTime, oldTime);
-  expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
+  const aged = removeProvenStaleApplyLocks();
+  expect(aged.removed).toHaveLength(0);
+  expect(aged.kept[0]?.reason).toContain("unreadable or invalid");
 }, 10_000);
 
 test("a claimed registry tombstone is invisible to a concurrent cleanup", () => {
   const root = fixture();
   const authority = join(root, "authority");
   const registryLock = join(authority, "registry.lock");
-  mkdirSync(registryLock, { recursive: true });
+  mkdirSync(authority, { recursive: true });
+  writeFileSync(registryLock, "{}");
   chmodSync(authority, 0o700);
-  const oldTime = new Date(Date.now() - 31_000);
-  utimesSync(registryLock, oldTime, oldTime);
 
   // Deterministically model cleanup A after its atomic compare-and-delete
   // claim but before removal finishes. Cleanup B must not remove a marker or
-  // directory separately, nor leave an ownerless registry lock behind.
+  // file separately, nor leave an ownerless registry lock behind.
   const tombstone = `${registryLock}.tombstone-test-cleanup-a`;
   renameSync(registryLock, tombstone);
   const concurrent = removeProvenStaleApplyLocks();
@@ -675,7 +720,7 @@ test("a claimed registry tombstone is invisible to a concurrent cleanup", () => 
 
   // Cleanup A owns the renamed inode privately and can finish without any
   // visible intermediate registry.lock path for cleanup B to race.
-  rmdirSync(tombstone);
+  rmSync(tombstone, { force: true });
   expect(existsSync(registryLock)).toBe(false);
   expect(existsSync(tombstone)).toBe(false);
 });
@@ -697,9 +742,13 @@ test("two concurrent cleanups cannot expose or delete the same lock separately",
   const helper = join(root, "cleanup-race-helper.ts");
   writeFileSync(
     helper,
-    `import { removeProvenStaleApplyLocks } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+    `import { removeProvenStaleApplyLocks, setCleanupTombstonePauseForTest } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
 const [authority] = process.argv.slice(2);
 process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+setCleanupTombstonePauseForTest(() => {
+  const end = Date.now() + 400;
+  while (Date.now() < end) {}
+});
 console.log(JSON.stringify(removeProvenStaleApplyLocks()));
 `,
   );
@@ -739,20 +788,23 @@ console.log(JSON.stringify(removeProvenStaleApplyLocks()));
 
 test("a concurrent cleanup cannot move a replacement registry mutex", async () => {
   const root = fixture();
+  const target = join(root, "project");
+  await planFor(target);
+  const deadOwner = await deadOwnerFor(root, target, "registry");
   const authority = join(root, "authority");
   const registryLock = join(authority, "registry.lock");
-  mkdirSync(registryLock, { recursive: true });
+  writeFileSync(registryLock, JSON.stringify(deadOwner));
   chmodSync(authority, 0o700);
-  for (let index = 0; index < 2_000; index++)
-    writeFileSync(join(registryLock, `entry-${index}`), "");
-  const oldTime = new Date(Date.now() - 31_000);
-  utimesSync(registryLock, oldTime, oldTime);
   const helper = join(root, "registry-cleanup-race-helper.ts");
   writeFileSync(
     helper,
-    `import { removeProvenStaleApplyLocks } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+    `import { removeProvenStaleApplyLocks, setCleanupTombstonePauseForTest } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
 const [authority] = process.argv.slice(2);
 process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+setCleanupTombstonePauseForTest(() => {
+  const end = Date.now() + 400;
+  while (Date.now() < end) {}
+});
 console.log(JSON.stringify(removeProvenStaleApplyLocks()));
 `,
   );
@@ -774,9 +826,14 @@ console.log(JSON.stringify(removeProvenStaleApplyLocks()));
   while (Date.now() < deadline) {
     const names = existsSync(authority) ? readdirSync(authority) : [];
     if (names.some((name) => name.startsWith("registry.lock.tombstone-"))) {
-      // A replacement mutex is a fresh directory. Serialized cleanup may keep
-      // it as too recent, but must never move or delete it from the namespace.
-      mkdirSync(registryLock, { mode: 0o700 });
+      const replacement = {
+        ...deadOwner,
+        pid: process.pid,
+        executable: process.execPath,
+        sessionId: randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
+      writeFileSync(registryLock, JSON.stringify(replacement), { mode: 0o600 });
       concurrent = removeProvenStaleApplyLocks();
       break;
     }
@@ -789,8 +846,61 @@ console.log(JSON.stringify(removeProvenStaleApplyLocks()));
   const first = JSON.parse(stdout) as ReturnType<typeof removeProvenStaleApplyLocks>;
   expect(first.removed).toEqual([registryLock]);
   expect(concurrent!.removed).toHaveLength(0);
-  expect(concurrent!.kept[0]?.path).toBe(registryLock);
   expect(existsSync(registryLock)).toBe(true);
+  expect(JSON.parse(readFileSync(registryLock, "utf8")).pid).toBe(process.pid);
+}, 10_000);
+
+test("an owner appearing in a tombstoned incomplete lock restores that lock", async () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const sessions = join(authority, "sessions");
+  const sessionLock = join(sessions, "incomplete.lock");
+  mkdirSync(sessionLock, { recursive: true });
+  chmodSync(authority, 0o700);
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(sessionLock, oldTime, oldTime);
+  const helper = join(root, "owner-appears-cleanup-helper.ts");
+  writeFileSync(
+    helper,
+    `import { removeProvenStaleApplyLocks, setCleanupTombstonePauseForTest } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [authority] = process.argv.slice(2);
+process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+setCleanupTombstonePauseForTest(() => {
+  const end = Date.now() + 400;
+  while (Date.now() < end) {}
+});
+console.log(JSON.stringify(removeProvenStaleApplyLocks()));
+`,
+  );
+  const child = spawn(process.execPath, [helper, authority], {
+    env: { ...process.env, SWEEP_FAULT_INJECTION: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+
+  const deadline = Date.now() + 5_000;
+  let tombstone: string | undefined;
+  while (Date.now() < deadline) {
+    tombstone = readdirSync(sessions).find((name) => name.startsWith("incomplete.lock.tombstone-"));
+    if (tombstone) break;
+    if (child.exitCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(tombstone, `ownerless lock tombstone was not observed; stderr=${stderr}`).toBeDefined();
+  writeFileSync(join(sessions, tombstone!, "owner.json"), "{}");
+  expect(await exited).toBe(0);
+  expect(stderr).toBe("");
+  const first = JSON.parse(stdout) as ReturnType<typeof removeProvenStaleApplyLocks>;
+  expect(first.removed).toHaveLength(0);
+  expect(first.kept[0]?.reason).toContain("owner appeared");
+  expect(existsSync(join(sessionLock, "owner.json"))).toBe(true);
 }, 10_000);
 
 test("a stale cleanup mutex blocks automatic cleanup for manual inspection", () => {
@@ -818,6 +928,24 @@ test("a stale cleanup mutex blocks automatic cleanup for manual inspection", () 
   expect(existsSync(cleanupLock)).toBe(true);
 });
 
+test("failed owner publication rolls back before acquire can abandon a session lock", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  await planFor(target);
+  let injected = false;
+  setSyncDirHookForTest((path) => {
+    if (!injected && path.includes("sessions")) {
+      injected = true;
+      throw new Error("injected sync failure");
+    }
+  });
+  expect(() =>
+    acquireApplyAuthority(target, randomUUID(), join(root, "journal.jsonl"), "js"),
+  ).toThrow(/injected sync failure/);
+  expect(injected).toBe(true);
+  expect(ownerPaths(root)).toEqual([]);
+});
+
 test("session ids cannot escape the sessions directory as path segments", async () => {
   const root = fixture();
   const target = join(root, "project");
@@ -827,7 +955,7 @@ test("session ids cannot escape the sessions directory as path segments", async 
   ).toThrow(/safe path segment/);
 });
 
-test("apply-unlock tombstones stale incomplete session and registry locks after the grace age", () => {
+test("apply-unlock removes only stale incomplete session locks and keeps ownerless registry locks", () => {
   const root = fixture();
   const authority = join(root, "authority");
   const sessions = join(authority, "sessions");
@@ -843,9 +971,11 @@ test("apply-unlock tombstones stale incomplete session and registry locks after 
   utimesSync(sessionLock, oldTime, oldTime);
   utimesSync(registryLock, oldTime, oldTime);
   const result = removeProvenStaleApplyLocks();
-  expect(result.removed.sort()).toEqual([registryLock, sessionLock].sort());
+  expect(result.removed).toEqual([sessionLock]);
+  expect(result.kept[0]?.path).toBe(registryLock);
+  expect(result.kept[0]?.reason).toContain("ownerless registry mutex");
   expect(existsSync(sessionLock)).toBe(false);
-  expect(existsSync(registryLock)).toBe(false);
+  expect(existsSync(registryLock)).toBe(true);
 });
 
 test.skipIf(process.platform !== "linux")(
@@ -881,7 +1011,13 @@ test.skipIf(process.platform !== "linux")(
           );
           second.release();
           return false;
-        } catch {
+        } catch (error) {
+          if (
+            !isApplyRefusedError(error) ||
+            error.refusalCode !== "apply_busy" ||
+            !error.message.includes("overlaps this canonical target")
+          )
+            throw error;
           return true;
         }
       } finally {
@@ -906,6 +1042,7 @@ test.skipIf(!userNamespaceMountsAvailable)(
       helper,
       `import { execFileSync } from "node:child_process";
 import { acquireApplyAuthority } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+import { isApplyRefusedError } from ${JSON.stringify(join(import.meta.dir, "guardrails.ts"))};
 const [authority, target, alias] = process.argv.slice(2);
 process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
 execFileSync("mount", ["--bind", target + "/project", alias]);
@@ -915,7 +1052,8 @@ try {
   try {
     const second = acquireApplyAuthority(alias, "second-lock", authority + "/second.jsonl", "js");
     second.release();
-  } catch {
+  } catch (error) {
+    if (!isApplyRefusedError(error) || error.refusalCode !== "apply_busy" || !error.message.includes("overlaps this canonical target")) throw error;
     conflict = true;
   }
   first.release();
@@ -953,6 +1091,7 @@ test.skipIf(!userNamespaceMountsAvailable)(
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { acquireApplyAuthority } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+import { isApplyRefusedError } from ${JSON.stringify(join(import.meta.dir, "guardrails.ts"))};
 const [authority, data, dataWork, alias] = process.argv.slice(2);
 process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
 function conflicts(firstTarget, secondTarget, tag) {
@@ -962,7 +1101,8 @@ function conflicts(firstTarget, secondTarget, tag) {
       const second = acquireApplyAuthority(secondTarget, tag + "-second", authority + "/" + tag + "-second.jsonl", "js");
       second.release();
       return false;
-    } catch {
+    } catch (error) {
+      if (!isApplyRefusedError(error) || error.refusalCode !== "apply_busy" || !error.message.includes("overlaps this canonical target")) throw error;
       return true;
     }
   } finally {

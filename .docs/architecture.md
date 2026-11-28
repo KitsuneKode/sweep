@@ -364,13 +364,20 @@ directories must be private (`0700`) and owned by the current user; malformed
 or symlinked lock state is conservative evidence, never something apply
 treats as reusable.
 
-Registration scan-and-insert is serialized by an atomic `mkdir` registry
-mutex (`O_EXCL` directory creation). Session lock directories and owner
-records are created exclusively, session IDs must be single safe path
+Registration scan-and-insert is serialized by a registry mutex published as a
+fully formed regular file: the owner record is written and fsynced at a hidden
+staging path, then hard-linked to `registry.lock` atomically. Hard-link
+creation fails if the mutex already exists, so there is no ownerless or
+partially written registry-critical-section window and a stalled registrar
+cannot later write into a replacement mutex. Session lock directories and
+owner records are created exclusively, session IDs must be single safe path
 segments, and owner updates replace `owner.json` by atomic rename followed by
-directory sync where the platform supports it. If owner creation fails after
-the session directory is created, the empty directory is removed. The registry
-mutex is held only for the small overlap scan and insertion critical section.
+directory sync where the platform supports it. If initial owner publication
+or its directory sync fails after the session directory is created, the exact
+new record and empty directory are rolled back; later child-registration
+update failures keep the newest evidence because deleting it would erase
+cleanup evidence. The registry mutex is held only for the small overlap scan
+and insertion critical section.
 Device/inode lineage excludes zero placeholders. On Linux, mount-table source
 paths cover both a target inside a bind mount and bind mounts inside the
 target tree. Filesystem-relative mountinfo roots are resolved through
@@ -391,7 +398,8 @@ share a directory identity at disjoint path strings also conflict; placeholder
 zero inode identities never match. Disjoint roots are admitted concurrently.
 
 Every owner record carries a machine identity, boot identity, uid, pid,
-process-start evidence where the platform exposes it, executable path, journal
+Linux PID-namespace inode where available, process-start evidence where the
+platform exposes it, executable path, journal
 path, target identity, and creation time. Machine and boot evidence is read
 from kernel/OS sources in normal operation. `SWEEP_APPLY_HOST_ID` and
 `SWEEP_APPLY_BOOT_ID` exist only as deterministic regression seams and are
@@ -409,30 +417,44 @@ owner or destructive child is reported only when its start and image proofs
 match; otherwise proof remains uncertain. A hostname fallback is forensic
 metadata only and never proves a shared-filesystem lock is local. Before a
 native destructive child receives input, the host synchronously records its
-pid, start evidence, and executable in the owner record; failure to record
-kills the child before input. If spawn identity verification cannot obtain a
-pid, no request is written to the child.
+pid, executable, and process-start evidence when the platform probe exposes it
+in the owner record; successful PID registration is mandatory before input and
+failure to record kills the child before input. If spawn identity verification
+cannot obtain a pid, no request is written to the child.
 
 There is no automatic stale-lock deletion. `sweep apply-unlock` is the explicit
-user action. It removes a lock only when the owner is proven gone on the same
-strong machine identity and user: a known boot boundary, an in-process JS owner
-whose pid is absent, a non-destructive registry owner whose pid is absent, or a
-Rust owner whose host pid and every registered destructive child pid are absent.
-Live, suspended, cross-host, different-user, reused/uncertain pid, malformed,
-and unregistered-native-owner cases are kept. Cleanup operations are serialized by a separate conservative cleanup mutex so
+user action. For a lock with a readable, valid owner record, it removes that
+lock only when the owner is proven gone on the same strong machine identity,
+user, and (on Linux) PID namespace: a known boot boundary, an in-process JS
+owner whose pid is absent, a non-destructive registry owner whose pid is
+absent, or a Rust owner whose host pid and every registered destructive child
+pid are absent. Owner records written before PID-namespace evidence existed,
+and records in a different namespace, remain uncertain rather than treating
+PID absence as proof. Live, suspended, cross-host, different-user,
+reused/uncertain pid, malformed, unreadable, and unregistered-native-owner
+cases are kept.
+
+Age-based incomplete cleanup is much narrower: it applies only to a session
+lock directory whose `owner.json` is confirmed absent by `ENOENT` and whose
+mtime is older than the 30-second acquire grace age. A record that exists but
+cannot be read or parsed is invalid evidence, not a missing record, and is
+kept for inspection. An ownerless `registry.lock` directory is legacy or
+corrupt state rather than a state the current atomic file protocol can create;
+it is never age-removed automatically and must be inspected manually.
+
+Cleanup operations are serialized by a separate conservative cleanup mutex so
 one cleanup cannot use a stale snapshot to move a replacement registry mutex
-created after another cleanup finished. A crashed or uncertain cleanup mutex is
-kept for manual inspection rather than automatically replaced, because replacing
-it would recreate the race it exists to prevent. Proven deletion is then a
-compare-and-delete tombstone rename: the exact directory inode and owner
-identity are re-verified after the atomic rename, and changed or replacement
-locks are restored rather than deleted. Incomplete session or registry lock
-directories whose owner is missing/invalid become removable only after a
-30-second acquire grace age, using the same tombstone protocol. The command
-reports kept locks and exits as a warning when uncertainty remains. Windows
-symlink/junction overlap is documented but platform execution coverage remains
-limited because NTFS junction semantics differ from POSIX symlinks and the
-suspended-owner test is Unix-signal-specific.
+created after another cleanup finished. A crashed or uncertain cleanup mutex
+is kept for manual inspection rather than automatically replaced, because
+replacing it would recreate the race it exists to prevent. Proven deletion is
+then a compare-and-delete tombstone rename: the exact file or directory inode
+and owner identity are re-verified after the atomic rename, owner absence is
+re-proven on the tombstone, an owner that appeared in an incomplete lock
+restores that lock, and changed or replacement locks are restored rather than
+deleted. The command reports kept locks and exits as a warning when
+uncertainty remains. Windows symlink/junction overlap is documented but
+platform execution coverage remains limited because NTFS junction semantics
+differ from POSIX symlinks and the suspended-owner test is Unix-signal-specific.
 
 ### History
 

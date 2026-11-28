@@ -5,12 +5,14 @@ import {
   constants,
   existsSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  readlinkSync,
   renameSync,
   rmdirSync,
   unlinkSync,
@@ -29,6 +31,8 @@ export interface ApplyOwnerIdentity {
   bootId: string;
   uid: string;
   pid: number;
+  /** Linux pid namespace inode identity, when available. */
+  pidNamespace?: string;
   processStartTicks?: number;
   /** Opaque platform start timestamp used for PID-reuse forensics. */
   processStartTime?: string;
@@ -61,6 +65,7 @@ export interface ApplyAuthorityLock {
   path: string;
   kind: "registry" | "apply" | "invalid";
   owner?: ApplyOwnerIdentity;
+  ownerProblem?: "missing" | "invalid";
   detail?: string;
 }
 
@@ -634,6 +639,18 @@ function currentExecutable(): string {
   }
 }
 
+function currentPidNamespace(): string | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    // The procfs symlink's own inode is process-specific; the link target
+    // carries the namespace inode shared by processes in the same namespace.
+    const match = readlinkSync("/proc/self/ns/pid").match(/^pid:\[(\d+)\]$/);
+    return match?.[1] && match[1] !== "0" ? `pid:${match[1]}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function currentUid(): string {
   if (process.platform === "win32") return windowsAccountName();
   const uid = process.getuid?.();
@@ -646,6 +663,7 @@ function identity(kind: ApplyOwnerIdentity["kind"], sessionId: string): ApplyOwn
   const uid = currentUid();
   const startTicks = processStartTicks(process.pid);
   const startTime = processStartTime(process.pid);
+  const pidNamespace = currentPidNamespace();
   return {
     version: 1,
     sessionId,
@@ -654,6 +672,7 @@ function identity(kind: ApplyOwnerIdentity["kind"], sessionId: string): ApplyOwn
     bootId: bootId(),
     uid,
     pid: process.pid,
+    ...(pidNamespace ? { pidNamespace } : {}),
     ...(startTicks !== undefined ? { processStartTicks: startTicks } : {}),
     ...(startTime !== undefined ? { processStartTime: startTime } : {}),
     executable: currentExecutable(),
@@ -749,7 +768,16 @@ function ensurePrivateDir(path: string): void {
   }
 }
 
+let syncDirHookForTest: ((path: string) => void) | undefined;
+
+export function setSyncDirHookForTest(hook?: (path: string) => void): void {
+  if (hook !== undefined && process.env.SWEEP_FAULT_INJECTION !== "1")
+    throw new GuardrailError("sync-dir hooks require SWEEP_FAULT_INJECTION=1");
+  syncDirHookForTest = hook;
+}
+
 function syncDir(path: string): void {
+  syncDirHookForTest?.(path);
   if (process.platform === "win32") return;
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -759,9 +787,14 @@ function syncDir(path: string): void {
   }
 }
 
-function writeOwnerAtomic(dir: string, owner: ApplyOwnerIdentity): void {
+function writeOwnerAtomic(
+  dir: string,
+  owner: ApplyOwnerIdentity,
+  rollbackInitialPublication = false,
+): void {
   const tmp = join(dir, `owner-${randomUUID()}.tmp`);
-  writeFileSync(tmp, JSON.stringify(owner), { mode: 0o600, flag: "wx" });
+  const serialized = JSON.stringify(owner);
+  writeFileSync(tmp, serialized, { mode: 0o600, flag: "wx" });
   try {
     renameSync(tmp, join(dir, ownerFile));
   } catch (error) {
@@ -770,7 +803,62 @@ function writeOwnerAtomic(dir: string, owner: ApplyOwnerIdentity): void {
     } catch {}
     throw error;
   }
-  syncDir(dir);
+  try {
+    syncDir(dir);
+  } catch (error) {
+    // Initial publication must not leave evidence for an acquire whose caller
+    // receives no lease. Updates intentionally keep the newest child evidence:
+    // deleting it would erase the very registration needed for safe cleanup.
+    if (rollbackInitialPublication) {
+      try {
+        if (readFileSync(join(dir, ownerFile), "utf8") === serialized)
+          unlinkSync(join(dir, ownerFile));
+      } catch {}
+    }
+    throw error;
+  }
+}
+
+function writeOwnerStagingFile(root: string, owner: ApplyOwnerIdentity): string {
+  const staging = join(root, `.owner-${randomUUID()}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = openSync(staging, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeFileSync(fd, JSON.stringify(owner));
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    return staging;
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    try {
+      unlinkSync(staging);
+    } catch {}
+    throw error;
+  }
+}
+
+function discardOwnerStagingFile(staging: string): void {
+  try {
+    unlinkSync(staging);
+  } catch {}
+}
+
+function releaseRegistryFile(
+  path: string,
+  root: string,
+  expected: { dev: bigint; ino: bigint },
+): void {
+  const current = lstatSync(path, { bigint: true });
+  // Never unlink a replacement if cleanup or operator intervention removed the
+  // mutex this process originally published.
+  if (current.dev !== expected.dev || current.ino !== expected.ino) return;
+  unlinkSync(path);
+  if (process.platform !== "win32") syncDir(root);
 }
 
 function validOwner(value: unknown): ApplyOwnerIdentity | undefined {
@@ -785,6 +873,8 @@ function validOwner(value: unknown): ApplyOwnerIdentity | undefined {
     typeof o.bootId !== "string" ||
     typeof o.uid !== "string" ||
     !Number.isSafeInteger(o.pid) ||
+    (o.pidNamespace !== undefined &&
+      (typeof o.pidNamespace !== "string" || o.pidNamespace.length > 128)) ||
     (o.pid as number) <= 0 ||
     typeof o.executable !== "string" ||
     typeof o.createdAt !== "string" ||
@@ -837,15 +927,29 @@ function validOwner(value: unknown): ApplyOwnerIdentity | undefined {
 function readLock(path: string, kind: ApplyAuthorityLock["kind"]): ApplyAuthorityLock {
   try {
     const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.isSymbolicLink())
-      return { path, kind: "invalid", detail: "unsafe lock directory" };
-    const parsed: unknown = JSON.parse(readFileSync(join(path, ownerFile), "utf8"));
+    const fileMutex = kind === "registry" && stat.isFile() && !stat.isSymbolicLink();
+    if (!fileMutex && (!stat.isDirectory() || stat.isSymbolicLink()))
+      return { path, kind: "invalid", detail: "unsafe lock object" };
+    let raw: string;
+    try {
+      raw = readFileSync(fileMutex ? path : join(path, ownerFile), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !fileMutex)
+        return { path, kind, ownerProblem: "missing", detail: "owner record missing" };
+      return { path, kind: "invalid", ownerProblem: "invalid", detail: "owner record unreadable" };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { path, kind: "invalid", ownerProblem: "invalid", detail: "owner record unreadable" };
+    }
     const owner = validOwner(parsed);
     if (!owner || owner.kind !== kind)
-      return { path, kind: "invalid", detail: "invalid owner record" };
+      return { path, kind: "invalid", ownerProblem: "invalid", detail: "invalid owner record" };
     return { path, kind, owner };
   } catch {
-    return { path, kind: "invalid", detail: "owner record unavailable" };
+    return { path, kind: "invalid", ownerProblem: "invalid", detail: "owner record unreadable" };
   }
 }
 
@@ -1075,6 +1179,11 @@ function proveOwner(owner: ApplyOwnerIdentity): "running" | "not_found" | "unkno
   // from the prior boot can survive it. Unknown boot ids never authorize this.
   if (owner.bootId !== "unknown-boot" && bootId() !== "unknown-boot" && owner.bootId !== bootId())
     return "not_found";
+  // PID absence is meaningful only within the owner's PID namespace. Distrobox,
+  // toolbox, and containerized shells can share home, uid, machine-id, and boot-id
+  // while numbering processes independently.
+  if (process.platform === "linux" && owner.pidNamespace !== currentPidNamespace())
+    return "unknown";
   const ownerPid = pidState(owner.pid);
   if (ownerPid === "unknown") return "unknown";
   if (ownerPid === "live") {
@@ -1179,8 +1288,9 @@ function processIdentityMatches(
   return false;
 }
 
-/** Acquire a canonical-root apply lease. Registration scan+insert is atomic
- * under an O_EXCL directory mutex; crashed or malformed locks fail closed. */
+/** Acquire a canonical-root apply lease. Registration scan+insert is serialized
+ * by an atomically published owner-bearing registry file; crashed or malformed
+ * locks fail closed. */
 export function acquireApplyAuthority(
   planTarget: string,
   sessionId: string,
@@ -1209,15 +1319,24 @@ export function acquireApplyAuthority(
   if (mountEvidence.truncated) owner.mountSourcesTruncated = true;
 
   const registry = join(root, "registry.lock");
+  const registryOwner = identity("registry", sessionId);
+  // Publish the registry mutex as a fully-formed regular file with one atomic
+  // hard-link creation. Unlike mkdir-then-write, no registrar can resume into
+  // an ownerless replacement and no observer can see a partially published mutex.
+  const staging = writeOwnerStagingFile(root, registryOwner);
   let acquired = false;
-  for (let attempt = 0; attempt < 200 && !acquired; attempt++) {
-    try {
-      mkdirSync(registry, { mode: 0o700 });
-      acquired = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      pause(5);
+  try {
+    for (let attempt = 0; attempt < 200 && !acquired; attempt++) {
+      try {
+        linkSync(staging, registry);
+        acquired = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        pause(5);
+      }
     }
+  } finally {
+    discardOwnerStagingFile(staging);
   }
   if (!acquired) {
     throw new ApplyRefusedError(
@@ -1225,9 +1344,9 @@ export function acquireApplyAuthority(
       "apply_busy",
     );
   }
-  const registryOwner = identity("registry", sessionId);
+  const registryIdentity = lstatSync(registry, { bigint: true });
   try {
-    writeOwnerAtomic(registry, registryOwner);
+    syncDir(root);
     const conflicts: ApplyAuthorityLock[] = [];
     for (const lock of listApplyAuthorityLocks()) {
       if (lock.kind === "invalid") {
@@ -1247,7 +1366,7 @@ export function acquireApplyAuthority(
     const lockPath = join(sessions, `${sessionId}.lock`);
     mkdirSync(lockPath, { mode: 0o700 });
     try {
-      writeOwnerAtomic(lockPath, owner);
+      writeOwnerAtomic(lockPath, owner, true);
     } catch (error) {
       try {
         rmdirSync(lockPath);
@@ -1290,7 +1409,7 @@ export function acquireApplyAuthority(
     };
   } finally {
     try {
-      releaseLockDir(registry);
+      releaseRegistryFile(registry, root, registryIdentity);
     } catch {
       // A registry mutex left here is intentionally conservative. apply-unlock
       // can remove it only after the owner identity proves it is stale.
@@ -1299,6 +1418,14 @@ export function acquireApplyAuthority(
 }
 
 const incompleteLockGraceMs = 30_000;
+
+let cleanupTombstonePauseForTest: (() => void) | undefined;
+
+export function setCleanupTombstonePauseForTest(hook?: () => void): void {
+  if (hook !== undefined && process.env.SWEEP_FAULT_INJECTION !== "1")
+    throw new GuardrailError("cleanup interleaving hooks require SWEEP_FAULT_INJECTION=1");
+  cleanupTombstonePauseForTest = hook;
+}
 
 function removeLockContentsAndDir(path: string): void {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -1315,18 +1442,24 @@ function removeLockContentsAndDir(path: string): void {
  * changed owner is restored instead of deleted. */
 function removeLockByTombstone(lock: ApplyAuthorityLock, requireOwner: boolean): void {
   const before = lstatSync(lock.path, { bigint: true });
-  if (!before.isDirectory() || before.isSymbolicLink())
-    throw new GuardrailError("unsafe lock directory");
+  const fileMutex = before.isFile() && !before.isSymbolicLink();
+  if ((!fileMutex && !before.isDirectory()) || before.isSymbolicLink())
+    throw new GuardrailError("unsafe lock object");
   const tombstone = `${lock.path}.tombstone-${randomUUID()}`;
   renameSync(lock.path, tombstone);
+  cleanupTombstonePauseForTest?.();
   let restore = true;
   try {
     const current = lstatSync(tombstone, { bigint: true });
     if (current.dev !== before.dev || current.ino !== before.ino)
       throw new GuardrailError("lock identity changed during cleanup");
+    if (!requireOwner && !fileMutex && existsSync(join(tombstone, ownerFile)))
+      throw new GuardrailError("owner appeared before incomplete-lock cleanup");
     if (requireOwner) {
       if (!lock.owner) throw new GuardrailError("missing proven owner");
-      const parsed: unknown = JSON.parse(readFileSync(join(tombstone, ownerFile), "utf8"));
+      const parsed: unknown = JSON.parse(
+        readFileSync(fileMutex ? tombstone : join(tombstone, ownerFile), "utf8"),
+      );
       const currentOwner = validOwner(parsed);
       if (
         !currentOwner ||
@@ -1335,8 +1468,11 @@ function removeLockByTombstone(lock: ApplyAuthorityLock, requireOwner: boolean):
         currentOwner.pid !== lock.owner.pid
       )
         throw new GuardrailError("owner changed during stale-lock cleanup");
+      if (proveOwner(currentOwner) !== "not_found")
+        throw new GuardrailError("owner absence changed during stale-lock cleanup");
     }
-    removeLockContentsAndDir(tombstone);
+    if (fileMutex) unlinkSync(tombstone);
+    else removeLockContentsAndDir(tombstone);
     restore = false;
   } finally {
     if (restore) {
@@ -1433,7 +1569,18 @@ export function removeProvenStaleApplyLocks(): {
   try {
     for (const lock of listApplyAuthorityLocks()) {
       if (!lock.owner) {
+        if (lock.ownerProblem !== "missing") {
+          kept.push({
+            path: lock.path,
+            reason: "owner record is unreadable or invalid; inspect it manually",
+          });
+          continue;
+        }
         try {
+          if (lock.kind === "registry")
+            throw new GuardrailError(
+              "ownerless registry mutex cannot be removed safely; inspect it manually",
+            );
           removeIncompleteLockDir(lock);
           removed.push(lock.path);
         } catch (error) {

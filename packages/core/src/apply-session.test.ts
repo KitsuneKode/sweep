@@ -188,8 +188,7 @@ test("registry lock diagnostics do not require apply-only owner fields", async (
     delete owner.journalPath;
     delete owner.targetDir;
     const registryLock = join(authority, "registry.lock");
-    mkdirSync(registryLock);
-    writeFileSync(join(registryLock, "owner.json"), JSON.stringify(owner));
+    writeFileSync(registryLock, JSON.stringify(owner), { mode: 0o600 });
 
     const status = readApplyLockStatuses().find((lock) => lock.kind === "registry");
     expect(status).toMatchObject({
