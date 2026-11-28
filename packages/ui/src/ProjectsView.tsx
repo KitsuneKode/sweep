@@ -241,7 +241,14 @@ function styledWidth(text: StyledText): number {
 function plural(count: number, word: string): string {
   return `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
 }
-function riskLabel(project: Project): string {
+function riskLabel(project: Project, compact = false): string {
+  if (compact) {
+    return project.dangerous > 0
+      ? `✗${project.dangerous}`
+      : project.caution > 0
+        ? `!${project.caution}`
+        : "";
+  }
   return project.dangerous > 0
     ? `✗ ${project.dangerous} dangerous`
     : project.caution > 0
@@ -255,7 +262,7 @@ function kindSummary(project: Project, width: number): string {
     const text = `${project.kinds.slice(0, count).join(" · ")}${rest > 0 ? ` +${rest}` : ""}`;
     if (cellWidth(text) <= width) return text;
   }
-  return width >= 6 ? clipCells(project.kinds[0] ?? "", width) : "";
+  return "";
 }
 
 /**
@@ -312,6 +319,7 @@ export function ProjectsView(props: ProjectsViewProps) {
     props.selectedCount === 0 &&
     !props.receipt &&
     props.idleBytes > 0 &&
+    rows.length > 0 &&
     height >= 22 &&
     usable >= 56;
 
@@ -338,23 +346,15 @@ export function ProjectsView(props: ProjectsViewProps) {
   // Show size bars when the list has comfortable room beside metadata.
   const barW = listInner >= 84 ? BAR_W : 0;
   const barGap = barW > 0 ? barW + 2 : 0;
+  const nameCap = listInner >= 96 ? 40 : listInner >= 84 ? 32 : 26;
   const nameW = Math.min(
-    26,
+    nameCap,
     longestName,
     Math.max(10, listInner - LEAD - SIZE_W - barGap - IDLE_W - 6),
   );
   const detailW = Math.max(0, listInner - LEAD - nameW - 2 - SIZE_W - 2 - barGap - IDLE_W - 3);
   const largest = Math.max(1, ...projectRows.map((project) => project.queueableBytes));
-  const riskColW = Math.max(
-    0,
-    ...projectRows.map((project) => {
-      const label = riskLabel(project);
-      return label ? cellWidth(label) + 2 : 0;
-    }),
-  );
   const longestWhere = Math.max(0, ...projectRows.map((project) => cellWidth(project.parent)));
-  const restW = Math.max(0, detailW - riskColW);
-  const whereW = restW >= 30 ? Math.min(longestWhere, Math.floor(restW * 0.55)) : 0;
 
   const costColor = costColors(tokens);
   const barSoft = mixHex(tokens.meterTrack, tokens.textMuted, ROW_BAR_SOFT);
@@ -544,24 +544,41 @@ export function ProjectsView(props: ProjectsViewProps) {
       const recent =
         !unknownIdle && p.activeMs !== undefined && now - p.activeMs < RECENT_WINDOW_MS;
       const idleColor = unknownIdle ? tokens.textDim : recent ? tokens.info : tokens.textMuted;
-      const risk = riskLabel(p);
+      const risk = riskLabel(p, listInner < 84);
+      // Risk is row-local metadata, not a global column: one dangerous project
+      // must not shrink every quiet project's where/kind text to a fragment.
+      const riskW = risk ? cellWidth(risk) + 2 : 0;
+      const rowRestW = Math.max(0, detailW - riskW);
+      const rowWhereW = rowRestW >= 30 ? Math.min(longestWhere, Math.floor(rowRestW * 0.55)) : 0;
       const where = p.parent ? sanitizeTerminalText(p.parent) : "";
       const clipWhere = (maxW: number) =>
         p.worktreeOf !== undefined ? clipCells(where, maxW, true) : clipStart(where, maxW);
       const detail = (() => {
-        if (restW <= 0) return "";
-        if (!where) return kindSummary(p, restW);
+        if (rowRestW <= 0) return "";
+        if (!where) return kindSummary(p, rowRestW);
         if (p.worktreeOf !== undefined) {
-          const wtLabel = clipWhere(restW);
-          const kindRoom = restW - cellWidth(wtLabel) - 2;
+          const stateless = where.replace(/ · (branch missing|merged|worktree)$/, "");
+          const state = where.match(/ · (branch missing|merged|worktree)$/)?.[1];
+          const stateShort =
+            state === "branch missing" ? "branch gone" : state === "worktree" ? "worktree" : state;
+          const wtLabel = [
+            where,
+            stateShort ? `${stateless} · ${stateShort}` : stateless,
+            state === "branch missing" ? `${stateless} · gone` : stateless,
+            stateless,
+          ].find((label) => cellWidth(label) <= rowRestW);
+          if (!wtLabel) return "";
+          const kindRoom = rowRestW - cellWidth(wtLabel) - 2;
           const kinds = kindRoom >= 8 ? kindSummary(p, kindRoom) : "";
           return kinds ? `${wtLabel}  ${kinds}` : wtLabel;
         }
-        if (whereW >= 8 && restW > whereW + 8) {
-          const kinds = kindSummary(p, restW - whereW - 2);
-          return kinds ? `${padCells(clipWhere(whereW), whereW)}  ${kinds}` : clipWhere(restW);
+        if (rowWhereW >= 8 && rowRestW > rowWhereW + 8) {
+          const kinds = kindSummary(p, rowRestW - rowWhereW - 2);
+          return kinds
+            ? `${padCells(clipWhere(rowWhereW), rowWhereW)}  ${kinds}`
+            : clipWhere(rowRestW);
         }
-        return kindSummary(p, restW) || clipWhere(restW);
+        return kindSummary(p, rowRestW) || clipWhere(rowRestW);
       })();
       return {
         lead: t`${pointer} ${mark}  ${name}  ${fg(sizeColor)(size)}  `,
@@ -575,7 +592,7 @@ export function ProjectsView(props: ProjectsViewProps) {
           : {}),
         tail: t`${barW > 0 ? "  " : ""}${fg(idleColor)(idle)}   ${fg(
           p.dangerous > 0 ? tokens.danger : tokens.warning,
-        )(padCells(risk, riskColW))}${fg(tokens.textDim)(detail)}`,
+        )(padCells(risk, riskW))}${fg(tokens.textDim)(detail)}`,
       };
     }
 
@@ -745,7 +762,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 scanning
                   ? "Nothing yet. Projects appear here as they are found."
                   : filter
-                    ? "No project matches. Esc clears the search."
+                    ? `No projects match "${sanitizeTerminalText(filter)}". esc clears the search.`
                     : props.narrowing
                       ? `Nothing here for ${props.narrowing}. Esc clears it.`
                       : "Nothing to clean here. dist, out and coverage are opt-in: b, then p adds them.",

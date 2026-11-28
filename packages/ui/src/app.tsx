@@ -1745,6 +1745,7 @@ export function SweepApp({
                         idleBytes: idleSafeBytes,
                         queued: summary.selectedCount > 0,
                         width: dimensions.width,
+                        hasRows: projectRows.length > 0,
                       })
                     : footerHints
                 }
