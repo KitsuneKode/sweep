@@ -1029,6 +1029,20 @@ test.skipIf(!NATIVE_AVAILABLE)(
         expect(() => assertSafeCwd("/run/media/u/Data/proj")).not.toThrow();
         expect(() => assertSafeCwd("/dev/shm/build")).not.toThrow();
       }
+
+      if (process.platform === "linux") {
+        for (const refused of ["/mnt/c/Windows/System32", "/mnt/c/Users", "/MNT/d/program files"]) {
+          expect(() => assertSafeCwd(refused)).toThrow(/protected path/i);
+          await expect(
+            scanToPlanViaRust(refused, {
+              config: DEFAULT_CONFIG,
+              selectionPolicy: DEFAULT_SELECTION_POLICY,
+            }),
+          ).rejects.toThrow(/protected path/i);
+        }
+        expect(() => assertSafeCwd("/mnt/c/Users/me/proj")).not.toThrow();
+        expect(() => assertSafeCwd("/mnt/c/dev/app")).not.toThrow();
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

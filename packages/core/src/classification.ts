@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import type { ScanEntry } from "@kitsunekode/sweep-protocol";
 import { type CatalogEntry, defaultCatalogEntryForName } from "./catalog.js";
-import { stripWindowsVerbatimPrefix } from "./guardrails.js";
+import { stripWindowsVerbatimPrefix, wslDriveRelativeSegments } from "./guardrails.js";
 
 export type ArtifactContextReason = "entry-type-mismatch" | "tool-home" | "no-project-marker";
 
@@ -268,6 +268,18 @@ export function isInsideToolHomeFor(
 ): boolean {
   const caseFold = isWindows || isMacOs;
   const { segments, prefixKind } = splitPathSegments(path, isWindows, caseFold);
+
+  // WSL drvfs mounts the Windows drive at `/mnt/<letter>`. The same system
+  // trees that are tool homes on `C:\` (`Windows`, `Program Files`, ...) are
+  // tool homes there, case-insensitively. `C:\dev` stays cleanable, so
+  // `/mnt/c/dev` does too: only `SYSTEM_TOOL_DIRS` applies, not Unix OS names.
+  const wslRelative = wslDriveRelativeSegments(segments);
+  if (
+    wslRelative &&
+    SYSTEM_TOOL_DIRS.some((prefix) => startsWithSegments(wslRelative, prefix, true))
+  ) {
+    return true;
+  }
 
   if (prefixKind === "none") {
     if (SYSTEM_TOOL_DIRS.some((prefix) => startsWithSegments(segments, prefix, caseFold))) {
