@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -69,6 +77,13 @@ function createTempRepoWithMockNpm(npmScript: string): {
     },
     writeVersionCommit,
   };
+}
+
+function readNdjson(path: string): unknown[] {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
 }
 
 describe("publish-release scoped tag identity", () => {
@@ -322,6 +337,77 @@ describe("publish-release no-op gate vs strict CI requirement", () => {
 
     expect(ciCalled).toBe(true);
     expect(publishCalled).toBe(false);
+  });
+
+  test("writes exactly one action v2 git-tag event only for a real publish or created tag", async () => {
+    const output = join(mkdtempSync(join(tmpdir(), "sweep-changesets-output-")), "events.ndjson");
+    const previous = process.env.CHANGESETS_OUTPUT;
+    process.env.CHANGESETS_OUTPUT = output;
+    try {
+      const published = await runPublishRelease({
+        repoRoot: process.cwd(),
+        skipNative: false,
+        requiresNative: true,
+        version: "0.5.4",
+        isAlreadyPublished: (name) => name !== "@kitsunekode/sweep",
+        requireCi: async () => {},
+        executePublish: async () => {},
+        log: () => {},
+      });
+      expect(published.status).toBe("published");
+      expect(readNdjson(output)).toEqual([
+        { type: "git-tag", tag: "@kitsunekode/sweep@0.5.4", packageName: "@kitsunekode/sweep" },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.CHANGESETS_OUTPUT;
+      else process.env.CHANGESETS_OUTPUT = previous;
+    }
+  });
+
+  test("does not write a publish event for an already-published noop unless it creates the tag", async () => {
+    const output = join(mkdtempSync(join(tmpdir(), "sweep-changesets-output-")), "events.ndjson");
+    const previous = process.env.CHANGESETS_OUTPUT;
+    process.env.CHANGESETS_OUTPUT = output;
+    try {
+      const noop = await runPublishRelease({
+        repoRoot: process.cwd(),
+        skipNative: false,
+        requiresNative: true,
+        version: "0.5.4",
+        isAlreadyPublished: () => true,
+        requireCi: async () => {
+          throw new Error("CI must not gate a noop");
+        },
+        ensureScopedTag: () => ({ action: "noop", targetCommit: SHA_PUBLISHED }),
+        executePublish: async () => {
+          throw new Error("should not publish");
+        },
+        log: () => {},
+      });
+      expect(noop.status).toBe("noop");
+      expect(existsSync(output)).toBe(false);
+
+      const tagged = await runPublishRelease({
+        repoRoot: process.cwd(),
+        skipNative: false,
+        requiresNative: true,
+        version: "0.5.4",
+        isAlreadyPublished: () => true,
+        requireCi: async () => {},
+        ensureScopedTag: () => ({ action: "create", targetCommit: SHA_PUBLISHED }),
+        executePublish: async () => {
+          throw new Error("should not publish");
+        },
+        log: () => {},
+      });
+      expect(tagged.status).toBe("noop");
+      expect(readNdjson(output)).toEqual([
+        { type: "git-tag", tag: "@kitsunekode/sweep@0.5.4", packageName: "@kitsunekode/sweep" },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.CHANGESETS_OUTPUT;
+      else process.env.CHANGESETS_OUTPUT = previous;
+    }
   });
 
   test("proceeds to publish after CI passes when packages are unpublished", async () => {

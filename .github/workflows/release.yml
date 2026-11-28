@@ -38,14 +38,9 @@ jobs:
           BUILD_NATIVE_INPUT: ${{ inputs.build_native }}
         run: |
           needs_native="false"
-          # Changesets v2 left applied files in the root; v3 moves them into
-          # .changeset/pre/. Only unapplied root files start a version PR.
-          pending="$(node -e '
-            const fs = require("fs");
-            const pre = fs.existsSync(".changeset/pre.json") ? JSON.parse(fs.readFileSync(".changeset/pre.json", "utf8")) : null;
-            const applied = new Set(pre?.mode === "pre" && Array.isArray(pre.changesets) ? pre.changesets : []);
-            console.log(fs.readdirSync(".changeset").some(f => f.endsWith(".md") && f !== "README.md" && !applied.has(f.slice(0, -3))) ? "true" : "false");
-          ')"
+          # Shared with the publish gate below: root files start version PRs,
+          # while Changesets pre-exit state means the stable version still runs.
+          pending="$(node apps/cli/scripts/pending-changesets.js)"
           version="$(node -p "require('./apps/cli/package.json').version")"
           tag="@kitsunekode/sweep@$version"
           # Release intent follows version/tag state, not the merge commit title.
@@ -142,12 +137,7 @@ jobs:
         run: |
           run_changesets="false"
 
-          pending="$(node -e '
-            const fs = require("fs");
-            const pre = fs.existsSync(".changeset/pre.json") ? JSON.parse(fs.readFileSync(".changeset/pre.json", "utf8")) : null;
-            const applied = new Set(pre?.mode === "pre" && Array.isArray(pre.changesets) ? pre.changesets : []);
-            console.log(fs.readdirSync(".changeset").some(f => f.endsWith(".md") && f !== "README.md" && !applied.has(f.slice(0, -3))) ? "true" : "false");
-          ')"
+          pending="$(node apps/cli/scripts/pending-changesets.js)"
           if [ "$pending" = "true" ]; then
             run_changesets="true"
           fi
