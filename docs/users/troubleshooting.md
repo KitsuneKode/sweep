@@ -7,7 +7,7 @@ description: Start from the error you see and recover without guessing what was 
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `sweep: command not found`                  | Check the package manager's global bin directory and PATH; open a new shell after installation                                             |
 | Rust engine unavailable                     | Run `sweep doctor .`; verify optional native dependencies and matching OS/architecture, or explicitly try `--engine js`                    |
-| Bun JS reader says Node is missing          | Install Node on PATH or use the Rust engine; do not replace the bounded reader with whole-directory arrays                                 |
+| Bun JS reader says Node is missing          | Install Node.js 22.12+ on PATH, or run with `--engine rust`                                                                                |
 | UI needs Bun or OpenTUI                     | Use Bun with the optional `@opentui/core` dependency described in [Getting started](getting-started.md), or a qualified standalone release |
 | UI requires an interactive TTY              | Run it directly in a terminal; use `scan --json` for redirected output                                                                     |
 | `Scan resource limit exceeded`              | Treat the scan as incomplete; narrow the target and rescan                                                                                 |
@@ -56,6 +56,13 @@ or slow filesystem; choose a small reproducer first.
 Report bugs at [GitHub issues](https://github.com/KitsuneKode/sweep/issues).
 Include expected behavior, actual behavior and whether any apply was attempted.
 
+## Redact a bug report
+
+Before posting JSON or a screenshot, replace usernames, private project names
+and absolute paths that are not needed to reproduce the issue. Prefer a small
+synthetic directory over production data. Do not post a saved plan as a public
+cleanup recipe: it carries machine-specific paths and selections.
+
 ## A row remains after cleanup
 
 Read the outcome first. `x` / `d` confirms removal of the focused or inspected
@@ -66,9 +73,8 @@ which may have the same name in another project. Compare full paths with `i`.
 
 A symbolic-link artifact represents the link entry, not the directory it points
 to. Removing it leaves the linked contents intact. Package installs, builds and
-fixture generators can also recreate entries; pause them before cleanup and
-rescan to check what exists now. Sweep's own `fixtures:sync` command recreates
-the `tests/fixtures/risk-mix/target` test link.
+other tools can also recreate entries; pause them before cleanup and rescan to
+check what exists now.
 
 If the same full path remains in the current session after an authoritative
 deleted outcome, keep the report and report the discrepancy. Do not repeatedly

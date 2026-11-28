@@ -148,26 +148,40 @@ For JSON scan, inspect, stats, recover, doctor, apply and clean commands, fatal
 errors end stderr with a JSON error record containing `type`, `protocolVersion`,
 `code`, `exitCode`, `retryable` and `message`. `plan` uses this error format too.
 Put `--json` before other arguments if usage errors must also be structured.
-Invalid arguments exit with code 2 and code `invalid_arguments`; cancellation
-uses exit 1. A lost native apply report uses exit 4 with code
-`apply_outcome_unknown`, `applyOutcome: "unknown"` and `retryable: false`;
-it must never be treated as an ordinary user abort. Unexpected crashes also
-preserve JSON mode. Known apply refusals include a remediation `hint`.
-Earlier stderr lines can contain warnings. Stdout remains reserved for plans and
-completed reports. An `applyOutcome: "not_started"` means that this request
-refused before removal; `"unknown"` means no trusted final report established the
-result. Known apply refusal codes (all with `applyOutcome: "not_started"`) are
-`size_limit_exceeded`, `current_size_unavailable`, `apply_busy` (cooperative
-lock contention), `resource_limit_exceeded`, `engine_unavailable`,
-`git_tracked` (a queued path is or contains a git-tracked file or committed
-symlink), `tracked_status_unknown` (a repository candidate's tracked status
-could not be verified), and `contains_git_repository` (a queued directory
-contains a `.git` entry and was not explicitly confirmed one at a time). These
-codes do not authorize automatic retries.
-Only cooperative lock contention is marked retryable; wait for the holder to
-finish. Never delete a lock based only on a PID observation. Human deletion
-progress goes to stderr, and report delivery remains part of the destructive
-command's success condition even after removal has finished.
+Unexpected crashes preserve JSON mode. Earlier stderr lines can contain warnings.
+Stdout remains reserved for plans and completed reports. Known apply refusals
+include a remediation `hint`.
+
+### JSON error codes
+
+| Code                       | Exit | Retryable | Meaning                                                                       |
+| -------------------------- | ---: | --------- | ----------------------------------------------------------------------------- |
+| `invalid_arguments`        |    2 | no        | Usage error. Fix the command line; do not retry unchanged.                    |
+| `apply_outcome_unknown`    |    4 | no        | No trusted final report established the result. Inspect disk before retrying. |
+| `size_limit_exceeded`      |    1 | no        | The selection crossed the configured byte ceiling before removal.             |
+| `current_size_unavailable` |    1 | no        | Sweep could not establish the current size needed for the ceiling check.      |
+| `apply_busy`               |    1 | yes       | Another Sweep apply holds the cooperative lock. Wait for it to finish.        |
+| `resource_limit_exceeded`  |    1 | no        | The scan or apply reached an explicit resource budget. Narrow the target.     |
+| `engine_unavailable`       |    1 | no        | The selected engine cannot start or lacks required apply capabilities.        |
+| `git_tracked`              |    1 | no        | A queued path is or contains a git-tracked file or committed symlink.         |
+| `tracked_status_unknown`   |    1 | no        | A repository candidate's tracked state could not be verified.                 |
+| `contains_git_repository`  |    1 | no        | A queued directory contains `.git` and was not confirmed one at a time.       |
+| cancellation               |    1 | no        | The run was cancelled before a trusted final report.                          |
+
+Only cooperative lock contention is retryable. Never delete a lock based only on
+a PID observation. Human deletion progress goes to stderr, and report delivery
+remains part of the destructive command's success condition even after removal
+has finished.
+
+### Apply outcome states
+
+| `applyOutcome` | Meaning                                                                           |
+| -------------- | --------------------------------------------------------------------------------- |
+| absent         | The command completed and delivered a final report. Check per-candidate outcomes. |
+| `not_started`  | The request refused before removal. No candidate was attempted by that request.   |
+| `unknown`      | No trusted final report established the result. Inspect disk before retrying.     |
+
+These codes do not authorize automatic retries or a broader target.
 
 There is no default byte cap. Existing numeric caps remain effective. For a
 deliberately reviewed operation, an agent can pass `--max-size-gb 600` to apply

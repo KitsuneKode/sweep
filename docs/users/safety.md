@@ -228,3 +228,22 @@ not participate. Advisory locks cannot stop arbitrary filesystem writers.
 Trash slot identities are checked again before a move. Pathname checks on
 Windows/JS still have a check-to-syscall race; they are not a descriptor-pinned
 transaction against a hostile writer. Do not use shared writable trash roots.
+
+## Local data and privacy
+
+Sweep scans only the local target you choose. A saved plan, report or screenshot
+can contain absolute paths, project names, artifact names and timestamps.
+Cleanup history is stored in the Sweep config directory and records operation
+outcomes. Treat those files as operational data, not as shareable cleanup
+recipes.
+
+Before posting JSON or a screenshot, replace usernames and sensitive project
+paths. Prefer a small synthetic reproducer to a copy of private project data.
+Include the Sweep version, OS and architecture, runtime version, selected
+engine, exact error text and the smallest directory shape that reproduces the
+problem.
+
+Set `SWEEP_CONFIG_DIR` to an owned directory when a job should not use personal
+configuration or history. Review that directory before sharing it. Public links
+and uploads are not implemented; export and redaction remain explicit local
+choices.

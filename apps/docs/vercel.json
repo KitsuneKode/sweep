@@ -2,5 +2,13 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "bun install --frozen-lockfile",
   "buildCommand": "bun run build",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../../docs ../../bun.lock ../../package.json"
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../../docs ../../bun.lock ../../package.json",
+  "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/docs/users/privacy",
+      "destination": "/docs/users/safety#local-data-and-privacy",
+      "permanent": true
+    }
+  ]
 }

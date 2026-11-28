@@ -12,5 +12,6 @@ several projects, use [Configuration](configuration.md) to exclude valuable
 outputs. [Platforms and large trees](platforms.md) explains runtime requirements
 and what happens when a scan reaches a resource limit.
 
-[Privacy and sharing](privacy.md) covers saved plans and history.
-[Troubleshooting](troubleshooting.md) starts from the message you see.
+[Safety and trash](safety.md#local-data-and-privacy) also covers local plans,
+history and redaction. [Troubleshooting](troubleshooting.md) starts from the
+message you see.
