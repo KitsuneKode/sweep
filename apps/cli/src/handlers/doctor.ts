@@ -1,4 +1,4 @@
-import { readApplyLockStatus } from "@kitsunekode/sweep-core/apply-session";
+import { inspectApplyJournals, readApplyLockStatus } from "@kitsunekode/sweep-core/apply-session";
 import { readFilesystemIdentity } from "@kitsunekode/sweep-core/filesystem-identity";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -53,6 +53,7 @@ export type DoctorCheckReasonKind =
   | "timeout"
   | "engine_unavailable"
   | "capabilities_unsupported"
+  | "journal_unhealthy"
   | "scan_failed";
 
 export type DoctorCheck = {
@@ -169,6 +170,26 @@ export async function collectDoctorChecks(
   }
 
   const lock = readApplyLockStatus();
+  let journalInventory: ReturnType<typeof inspectApplyJournals> | undefined;
+  let journalInventoryError: string | undefined;
+  try {
+    journalInventory = inspectApplyJournals();
+  } catch (error) {
+    journalInventoryError = error instanceof Error ? error.message : String(error);
+  }
+  const journalDamage = journalInventory
+    ? journalInventory.incomplete +
+      journalInventory.torn +
+      journalInventory.invalid +
+      journalInventory.unsupported +
+      journalInventory.unreadable
+    : 1;
+  const journalsOk = journalInventoryError === undefined && journalDamage === 0;
+  const journalDetail = journalInventoryError
+    ? `inventory unavailable: ${journalInventoryError}`
+    : journalInventory!.entries.length === 0
+      ? "no journals"
+      : `${journalInventory!.entries.length} journal(s) · ${journalInventory!.healthy} healthy · ${journalInventory!.incomplete} incomplete · ${journalInventory!.torn} torn · ${journalInventory!.invalid + journalInventory!.unsupported + journalInventory!.unreadable} invalid · ${journalInventory!.stale} stale`;
   const rootIdentity = readFilesystemIdentity(targetDir);
   const targetOk = targetIsDirectory(targetDir);
   const configOk = configLoadError === undefined && configValidity.ok;
@@ -188,6 +209,18 @@ export async function collectDoctorChecks(
             reason: "Another apply session currently holds the apply lock.",
           }
         : {}),
+    },
+    {
+      name: "apply_journals",
+      ok: journalsOk,
+      detail: journalDetail,
+      ...(journalsOk
+        ? {}
+        : {
+            reasonKind: "journal_unhealthy" as const,
+            reason:
+              "Apply journal inventory contains incomplete, torn, invalid, unsupported, or unreadable journals. Inspect them with sweep recover; recovery is read-only.",
+          }),
     },
     { name: "protocol", ok: true, detail: PROTOCOL_VERSION },
     {

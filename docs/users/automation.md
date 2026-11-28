@@ -176,9 +176,13 @@ doing so requires authorization for that policy change. Resource budgets are
 independent and remain enforced. Dry-run previews require neither `--yes` nor
 an override, even when the selection exceeds a configured cap.
 
-Store completed reports separately from plans. `deleted` and `covered` account
-for removal; `failed` may include partial recursive removal; `unattempted` means
-that candidate was not scheduled. If the process is killed or its result becomes
+Store completed reports separately from plans. In the machine apply report,
+`deleted` and `covered` account for removal; `failed` may include partial
+recursive removal; `unattempted` means that candidate was not scheduled. Schema-2
+journals translate those outcomes into exact physical `removed`, `failed`,
+`unattempted`, or `trash` outcomes and end with exactly one terminal receipt;
+`stopped` is receipt-level session state, and `unknown` is recovery state when
+that receipt is absent or invalid. If the process is killed or its result becomes
 uncertain, use `recover --journal PATH --json`, inspect disk, then request a new
 reviewed plan. Recovery never retries or releases a lock. A running PID in a
 recovery observation is advisory; PID reuse and detached children prevent safe

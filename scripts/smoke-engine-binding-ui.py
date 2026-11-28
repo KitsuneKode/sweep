@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix="sweep-engine-binding-", dir=REPO / "tar
             wait_until(lambda: "Permanently delete" in text())
             os.write(master, b"y")
             # A refused apply still commits its journal, with every entry unattempted.
-            wait_until(lambda: (records := journal_records()) != [] and records[-1]["type"] == "complete")
+            wait_until(lambda: (records := journal_records()) != [] and records[-1]["type"] == "receipt")
             records = journal_records()
             outcomes = [r for r in records if r["type"] == "outcome"]
             if not outcomes or any(r["status"] != "unattempted" for r in outcomes):

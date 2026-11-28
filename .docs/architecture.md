@@ -406,3 +406,19 @@ that state. A delayed-consumer CLI regression covers this truncation case.
 Both entrypoints share EPIPE handling: structured output owns its failure,
 human read-only pipes retain normal `head` behavior, and active apply cancels
 further scheduling without killing the outcome/history path.
+
+## Durable apply journals
+
+CLI apply writes a schema-versioned durable intent before mutation. Schema 2
+binds records to the session ID, writes exactly one physical outcome
+(`removed`, `failed`, `unattempted` or `trash`) for every admitted candidate,
+fsyncs those outcomes, then writes and fsyncs exactly one terminal receipt.
+The receipt records whether the session stopped early. Unknown is recovery
+state when no valid terminal receipt exists; it is never written as success.
+Legacy schema-1 journals remain readable. Unknown schemas or records, records
+after a receipt and torn trailing JSON fail closed as unsupported, invalid or
+torn. `recover` is read-only and `doctor` only inventories journal health.
+Bounded retention may prune only healthy, complete, unreferenced journals;
+incomplete, unknown, damaged, unreadable, unsupported or lock-referenced
+evidence is never removed automatically. If protected forensic state fills the
+inventory, apply refuses before mutation.

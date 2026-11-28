@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="sweep-focused-pty-", dir=REPO / "target
             raise RuntimeError(f"expected one journal, got {journals}")
         records = [json.loads(line) for line in journals[0].read_text().splitlines()]
         outcomes = [r for r in records if r["type"] == "outcome"]
-        if records[-1]["type"] != "complete" or len(outcomes) != 1 or outcomes[0]["status"] not in ("failed", "deleted"):
+        if records[-1]["type"] != "receipt" or len(outcomes) != 1 or outcomes[0]["status"] not in ("failed", "removed", "trash"):
             raise RuntimeError(f"active signal did not commit its trusted outcome: {records}")
         status = outcomes[0]["status"]
         candidates = [record for record in records if record["type"] == "candidate"]

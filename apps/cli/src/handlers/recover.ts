@@ -13,10 +13,16 @@ export async function handleRecover(
     const report = recoverApplyJournal(resolve(options.journal));
     if (options.json) writeJson(report);
     else {
-      console.log(
-        `${report.complete ? "Completed" : "Incomplete"} apply journal: ${sanitizeTerminalText(report.journalPath)}`,
-      );
-      console.log(`Target: ${sanitizeTerminalText(report.targetDir)}`);
+      const label = report.complete
+        ? "Completed"
+        : `${report.health[0]!.toUpperCase()}${report.health.slice(1)}`;
+      console.log(`${label} apply journal: ${sanitizeTerminalText(report.journalPath)}`);
+      console.log(`Target: ${sanitizeTerminalText(report.targetDir || "unavailable")}`);
+      console.log(`Schema: ${report.schemaVersion ?? "unavailable"}`);
+      if (report.stopped !== undefined)
+        console.log(`Stopped early: ${report.stopped ? "yes" : "no"}`);
+      if (report.parseError)
+        console.log(`Journal health problem: ${sanitizeTerminalText(report.parseError)}`);
       if (report.activeSession)
         console.log(
           `Apply lock held: host PID ${report.activeSession.pid} (${report.activeSession.processStatus}). This is an observation, not proof a crashed session is safe to unlock.`,

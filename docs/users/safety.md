@@ -202,14 +202,25 @@ removed or moved bytes, not a measured before/after free-space guarantee.
 
 ## Interrupted-process journals
 
-CLI apply records intent in the private config directory before removal starts,
-then commits outcomes when the engine returns a complete report. Inspect one
-with `sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`).
-The command reads receipts; it never restores, unlocks or retries deletion.
-An incomplete armed journal reports unknown outcomes. An unresolved apply lock
-blocks another CLI apply using that config directory, because a detached engine
-may still be active. This cooperative lock does not stop external filesystem
-writers or callers invoking the core engine API directly.
+CLI apply records a schema-versioned durable intent in the private config
+directory before removal starts, then writes one exact physical outcome —
+`removed`, `failed`, `unattempted` or `trash` — for every admitted candidate.
+Outcomes are fsynced before exactly one terminal receipt is written and fsynced.
+The receipt records whether the session stopped early. Inspect a journal with
+`sweep recover --journal /absolute/path/to/journal.jsonl` (or `--json`). The
+command reads receipts; it never restores, unlocks or retries deletion. An
+incomplete armed journal reports unknown outcomes. Unknown is a recovery state
+when no valid terminal receipt exists, never a success outcome. Unknown schemas,
+unknown records, torn JSON and records after a receipt fail closed. Unresolved
+locks and protected incomplete evidence are never removed automatically.
+
+Journal retention is bounded. Sweep may prune only healthy, complete,
+unreferenced journals by count, age and aggregate size; `sweep doctor` reports
+incomplete, torn, invalid, unsupported, unreadable and stale journal states
+without mutating them. An unresolved apply lock blocks another CLI apply using
+that config directory, because a detached engine may still be active. This
+cooperative lock does not stop external filesystem writers or callers invoking
+the core engine API directly.
 
 A size-ceiling refusal or a lock conflict before removal preserves the TUI scan
 and queue. A fresh-size refusal commits an all-unattempted journal; an early

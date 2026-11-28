@@ -152,8 +152,12 @@ on constrained machines. See the dated rendered benchmark evidence and
 [testing](testing.md) for a reproducible command.
 
 CLI apply journals are private, individually capped at 64 MiB, and preserve
-unknown intents after interruption. Their aggregate on-disk retention is not
-yet bounded. Do not automatically discard uncertain receipts or infer that a
-stale host PID means a native child has stopped. `sweep recover --journal PATH`
-is read-only; stale-lock release and automatic restoration remain separate
-qualification work.
+unknown intents after interruption. Their aggregate inventory is bounded to 64
+entries and 32 MiB. Retention may prune only healthy, complete, unreferenced
+journals (keeping at most 16 complete journals and discarding complete journals
+older than 30 days); incomplete, unknown, torn, invalid, unsupported,
+unreadable and lock-referenced journals are never removed automatically. If
+protected forensic state fills the inventory, apply refuses before mutation.
+Do not infer that a stale host PID means a native child has stopped.
+`sweep recover --journal PATH` is read-only; stale-lock release and automatic
+restoration remain separate qualification work.
