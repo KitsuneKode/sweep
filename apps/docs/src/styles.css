@@ -697,6 +697,9 @@ body {
   font-size: 0.8125rem;
 }
 .site-footer-bottom a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
   color: var(--text-soft);
   text-decoration: none;
 }

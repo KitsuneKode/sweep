@@ -855,7 +855,7 @@ function Automation() {
             </TabsList>
             {AUTOMATION.map((step) => (
               <TabPanel key={step.id} value={step.id} className="sw-auto-panel">
-                <pre>
+                <pre tabIndex={0} role="region" aria-label={`${step.label} command`}>
                   <code>
                     <span className="sw-prompt">$ </span>
                     {step.command}
