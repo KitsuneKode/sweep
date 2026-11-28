@@ -167,6 +167,8 @@ export interface KeymapActions {
   requestSingleApply?: () => void;
   /** Request confirmation for the candidate actually shown by inspect. */
   requestInspectedApply?: () => void;
+  /** Queue or unqueue the candidate actually shown by inspect. */
+  toggleInspectedSelection?: () => void;
   /** Confirm the scoped single-row apply (y while a single confirm is open). */
   confirmSingle?: () => void;
   /** Abort an in-session apply: stop scheduling, keep the report. */
@@ -353,6 +355,10 @@ export function handleKeymap(ctx: KeymapContext, actions: KeymapActions): void {
   }
 
   if (inspectOpen) {
+    if (key.name === "space") {
+      actions.toggleInspectedSelection?.();
+      return;
+    }
     if (key.name === "x" || key.name === "d") {
       actions.requestInspectedApply?.();
       return;

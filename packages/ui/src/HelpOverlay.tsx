@@ -1,6 +1,5 @@
 import { bold, fg, t } from "@opentui/core";
 import { keycap } from "./presentation.js";
-import { cellWidth } from "./text-cells.js";
 import type { ThemeTokens } from "./theme.js";
 import { Modal } from "./widgets.js";
 
@@ -91,14 +90,29 @@ const HELP_SINGLE: ReadonlyArray<HelpRow> = [
   ...HELP_APP,
 ];
 
-const HELP_FILTER_SYNTAX = "kind:x  risk:y  path:z  >100MB  older:30d  is:dir  is:file  !term";
+const HELP_FILTER_SYNTAX = "kind:x  risk:y  path:z  >100MiB  older:30d  is:dir  is:file  !term";
+
+function keycapSeries(keys: string, tokens: ThemeTokens) {
+  const parts = keys.split(/\s+[/·]\s+/).filter(Boolean);
+  return (
+    <box flexDirection="row" flexShrink={0} minWidth={0}>
+      {parts.map((part, index) => (
+        <text
+          key={`${part}-${index}`}
+          content={t`${index === 0 ? "" : " "}${keycap(part, tokens)}`}
+          wrapMode="none"
+        />
+      ))}
+    </box>
+  );
+}
 
 function helpColumn(rows: ReadonlyArray<HelpRow>, keyWidth: number, tokens: ThemeTokens) {
   return (
-    <box flexDirection="column" flexShrink={0}>
+    <box flexDirection="column" flexShrink={1} minWidth={0}>
       {rows.map(([keys, description], index) =>
         keys === null ? (
-          <box key={`section-${description}`} flexDirection="column">
+          <box key={`section-${description}`} flexDirection="column" flexShrink={0}>
             {index > 0 ? <text content="" /> : null}
             <text
               content={t`${bold(fg(tokens.accent)(description.toUpperCase()))}`}
@@ -106,13 +120,27 @@ function helpColumn(rows: ReadonlyArray<HelpRow>, keyWidth: number, tokens: Them
             />
           </box>
         ) : (
-          <text
+          <box
             // Index, not the keycap: "space" and "/" legitimately appear in
             // two sections, and single-column mode concatenates both columns.
             key={`${keys}-${index}`}
-            content={t`${keycap(keys, tokens)}${" ".repeat(Math.max(1, keyWidth - cellWidth(keys)))}${fg(tokens.textSecondary)(description)}`}
-            wrapMode="none"
-          />
+            flexDirection="row"
+            width="100%"
+            flexShrink={0}
+            minHeight={1}
+          >
+            <box width={keyWidth} flexShrink={0}>
+              {keycapSeries(keys, tokens)}
+            </box>
+            <text
+              content={description}
+              fg={tokens.textSecondary}
+              flexGrow={1}
+              flexShrink={1}
+              minWidth={0}
+              wrapMode="word"
+            />
+          </box>
         ),
       )}
     </box>
@@ -120,73 +148,50 @@ function helpColumn(rows: ReadonlyArray<HelpRow>, keyWidth: number, tokens: Them
 }
 
 export function ProjectsHelp({ tokens, width }: { tokens: ThemeTokens; width: number }) {
-  const keyWidth = Math.max(...HELP_PROJECTS.map(([k]) => (k === null ? 0 : cellWidth(k)))) + 1;
-  const bodyWidth = keyWidth + 2 + Math.max(...HELP_PROJECTS.map(([, d]) => cellWidth(d)));
-  const modalWidth = Math.min(bodyWidth + 10, Math.max(28, width - 4));
-  const bodyLines = HELP_PROJECTS.length;
+  const keyWidth = width < 56 ? 15 : 18;
+  const modalWidth = Math.min(72, Math.max(28, width - 4));
   return (
-    <Modal tokens={tokens} title="Keyboard shortcuts" width={modalWidth} height={bodyLines + 2 + 4}>
+    <Modal tokens={tokens} title="Keyboard shortcuts" width={modalWidth}>
       {helpColumn(HELP_PROJECTS, keyWidth, tokens)}
       <text content="" />
       <text
         content={t`${fg(tokens.textDim)("esc unwinds one layer · ctrl-c quits")}`}
-        wrapMode="none"
+        wrapMode="word"
       />
     </Modal>
   );
 }
 
 export function HelpOverlay({ tokens, width }: { tokens: ThemeTokens; width: number }) {
-  // Keys get the strong color, descriptions recede, section headers are the
-  // only accent - the hierarchy reads at a glance instead of one gray wall.
-  // Keycaps add a cell of fill on each side; +1 more keeps them off the text.
-  const keyWidth =
-    Math.max(
-      ...HELP_LEFT.map(([k]) => (k === null ? 0 : cellWidth(k))),
-      ...HELP_RIGHT.map(([k]) => (k === null ? 0 : cellWidth(k))),
-    ) + 1;
-  const leftWidth = keyWidth + 2 + Math.max(...HELP_LEFT.map(([, d]) => d.length));
-  const rightWidth = keyWidth + 2 + Math.max(...HELP_RIGHT.map(([, d]) => d.length));
-  const twoColWidth = leftWidth + rightWidth + 4; // column gap
-
-  // Modal chrome: 2 border + 6 paddingX + 2 scrollbox reserve. Budget for all
-  // of it or the widest row clips against the right edge.
-  const CHROME = 10;
-
-  // Narrow terminals collapse to one column and drop the syntax sample -
-  // better absent than wrapped mid-token.
-  const singleWidth = Math.max(leftWidth, rightWidth);
-  const twoCol = width >= twoColWidth + CHROME;
-  const modalWidth = twoCol
-    ? twoColWidth + CHROME
-    : Math.min(singleWidth + CHROME, Math.max(28, width - 4));
-
-  // Hug the content: a card taller than its rows reads as unfinished.
-  const lines = (rows: ReadonlyArray<HelpRow>) =>
-    rows.reduce((n, [keys]) => n + (keys === null ? 2 : 1), 0) - 1; // first section has no gap
-  const bodyLines = twoCol ? Math.max(lines(HELP_LEFT), lines(HELP_RIGHT)) : lines(HELP_SINGLE);
-  const modalHeight = bodyLines + 3 + 4; // syntax + exit lines, border + padding
+  // Keys get keycaps, descriptions recede, section headers are the only accent.
+  // At 100 columns and above the card uses two flexible columns; below that it
+  // becomes one wrapping column inside the modal's own scrollbox.
+  const keyWidth = width < 56 ? 15 : 18;
+  const twoCol = width >= 100;
+  const modalWidth = twoCol ? Math.min(96, width - 4) : Math.min(72, Math.max(28, width - 4));
 
   return (
-    <Modal tokens={tokens} title="Keyboard shortcuts" width={modalWidth} height={modalHeight}>
+    <Modal tokens={tokens} title="Keyboard shortcuts" width={modalWidth}>
       {twoCol ? (
-        <box flexDirection="row" gap={4}>
-          {helpColumn(HELP_LEFT, keyWidth, tokens)}
-          {helpColumn(HELP_RIGHT, keyWidth, tokens)}
+        <box flexDirection="row" gap={3} width="100%">
+          <box flexGrow={1} flexShrink={1} minWidth={0}>
+            {helpColumn(HELP_LEFT, keyWidth, tokens)}
+          </box>
+          <box flexGrow={1} flexShrink={1} minWidth={0}>
+            {helpColumn(HELP_RIGHT, keyWidth, tokens)}
+          </box>
         </box>
       ) : (
         helpColumn(HELP_SINGLE, keyWidth, tokens)
       )}
       <text content="" />
-      {HELP_FILTER_SYNTAX.length + 8 <= modalWidth - CHROME ? (
-        <text
-          content={t`${fg(tokens.textDim)("filter")}  ${fg(tokens.textSecondary)(HELP_FILTER_SYNTAX)}`}
-          wrapMode="none"
-        />
-      ) : null}
+      <text
+        content={t`${fg(tokens.textDim)("filter")}  ${fg(tokens.textSecondary)(HELP_FILTER_SYNTAX)}`}
+        wrapMode="word"
+      />
       <text
         content={t`${fg(tokens.textDim)("esc unwinds one layer · ctrl-c stops cleanup, quits when idle")}`}
-        wrapMode="none"
+        wrapMode="word"
       />
     </Modal>
   );

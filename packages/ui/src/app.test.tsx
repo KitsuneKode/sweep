@@ -361,7 +361,7 @@ describe("sweep TUI render", () => {
       await setup.flush();
     });
     await paint();
-    expect(setup.captureCharFrame()).toContain("Search actions");
+    expect(setup.captureCharFrame()).toContain("Actions");
     await act(async () => {
       await setup.mockInput.typeText("theme");
       await setup.flush();
@@ -375,7 +375,7 @@ describe("sweep TUI render", () => {
       await setup.flush();
     });
     await paint();
-    expect(setup.captureCharFrame()).not.toContain("Search actions");
+    expect(setup.captureCharFrame()).not.toContain("Actions");
     expect(setup.captureCharFrame()).toContain("review (0)");
     expect(outcomes).toEqual([]);
   });
@@ -404,7 +404,7 @@ describe("sweep TUI render", () => {
       await setup.flush();
     });
     await paint();
-    expect(setup.captureCharFrame()).toContain("Search actions");
+    expect(setup.captureCharFrame()).toContain("Actions");
     expect(outcomes).toEqual([]);
     const click = async (label: string) => {
       const lines = setup.captureCharFrame().split("\n");
@@ -417,10 +417,10 @@ describe("sweep TUI render", () => {
       await paint();
     };
     for (let i = 0; i < 10 && !setup.captureCharFrame().includes("Use dark theme"); i++)
-      await click(" Next ");
+      await click("page");
     expect(setup.captureCharFrame()).toContain("Use dark theme");
     await click("Use dark theme");
-    expect(setup.captureCharFrame()).not.toContain("Search actions");
+    expect(setup.captureCharFrame()).not.toContain("Actions");
     expect(changes.at(-1)?.themeMode).toBe("dark");
     expect(Object.keys(changes.at(-1)!).sort()).toEqual([
       "motionEnabled",
@@ -448,7 +448,7 @@ describe("sweep TUI render", () => {
       await setup.flush();
     });
     await paint();
-    expect(setup.captureCharFrame()).toContain("Review removal");
+    expect(setup.captureCharFrame()).toContain("remove now");
     expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
     const click = async (label: string) => {
       const lines = setup.captureCharFrame().split("\n");
@@ -462,7 +462,7 @@ describe("sweep TUI render", () => {
       });
       await paint();
     };
-    await click("Esc Close");
+    await click("esc  close");
     await click("queue safe");
     expect(setup.captureCharFrame()).toContain("review (1)");
     await click("review (1)");
@@ -501,7 +501,7 @@ describe("sweep TUI render", () => {
     const end = frame.indexOf("size", start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    expect(frame.slice(start, end).replace(/[\s│]/g, "")).toContain(rel);
+    expect(frame.slice(start, end).replace(/[\s│█▄▀]/g, "")).toContain(rel);
   });
   test("inspect x confirms exactly the displayed candidate without applying the queue", async () => {
     const outcomes: SweepUiOutcome[] = [];
@@ -1454,14 +1454,14 @@ test("a tiny action menu says to resize and enter runs nothing", async () => {
   });
   await paint();
   const opened = setup.captureCharFrame();
-  expect(opened).toContain("Search actions");
-  expect(opened).toContain("Resize the terminal");
+  expect(opened).toContain("Actions");
+  expect(opened.replace(/[\s│]/g, "")).toContain("Resizetheterminaltouseactions.");
   await act(async () => {
     setup.mockInput.pressEnter();
     await setup.flush();
   });
   await paint();
-  expect(setup.captureCharFrame()).toContain("Search actions");
+  expect(setup.captureCharFrame()).toContain("Actions");
   expect(outcomes).toEqual([]);
 });
 
