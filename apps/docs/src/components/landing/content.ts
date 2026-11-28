@@ -240,6 +240,12 @@ export const INSTALL: { id: string; label: string; command: string }[] = [
   { id: "npm", label: "npm", command: "npm install -g @kitsunekode/sweep" },
   { id: "bun", label: "bun", command: "bun add -g @kitsunekode/sweep" },
   { id: "brew", label: "Homebrew", command: "brew install kitsunekode/tap/sweep" },
+  { id: "aur", label: "AUR", command: "yay -S sweep-cli-bin" },
+  {
+    id: "winget",
+    label: "winget",
+    command: "winget install KitsuneKode.sweep",
+  },
   {
     id: "binary",
     label: "Binary",

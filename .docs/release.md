@@ -184,7 +184,8 @@ manual `workflow_dispatch` on `main` for downstream-only retries):
    attached release assets on manual dispatch). Both render templates from
    canonical `main`, enforce `--reject-downgrade`, bind git push auth via
    `gh auth setup-git --hostname github.com` with their repo-scoped token, and
-   skip cleanly when `TAP_GITHUB_TOKEN` or `SCOOP_BUCKET_TOKEN` is unset. Linux
+   skip cleanly when `TAP_GITHUB_TOKEN`, `SCOOP_BUCKET_TOKEN`, `AUR_SSH_KEY`, or
+   `WINGET_GITHUB_TOKEN` is unset. Linux
    local success does not substitute for passing those hosted platform jobs.
 
 ### One-time owner repository setup
@@ -195,8 +196,11 @@ manual `workflow_dispatch` on `main` for downstream-only retries):
    the pipeline runs inside `release-downstream` from a tag, so no tag workflow
    can ever receive environment secrets; optionally add required reviewers),
    then configure `TAP_GITHUB_TOKEN` (`contents:write` on
-   `KitsuneKode/homebrew-tap`) and `SCOOP_BUCKET_TOKEN` (`contents:write` on
-   `KitsuneKode/scoop-bucket`) as environment secrets.
+   `KitsuneKode/homebrew-tap`), `SCOOP_BUCKET_TOKEN` (`contents:write` on
+   `KitsuneKode/scoop-bucket`), `AUR_SSH_KEY` (private key registered on the
+   maintainer's AUR account), and `WINGET_GITHUB_TOKEN` (`contents:write` on the
+   owner's `winget-pkgs` fork plus permission to open draft PRs against
+   `microsoft/winget-pkgs`) as environment secrets.
 2. **Tag protection ruleset (`release-tags`)** in repository Settings -> Rules ->
    Rulesets covers `refs/tags/v*` and `refs/tags/@kitsunekode/sweep@*`, blocking
    update, deletion, and non-fast-forward (force-push) with repository-admin
@@ -224,6 +228,8 @@ gh workflow run cli-binaries.yml --ref vX.Y.Z
 gh workflow run release-downstream.yml --ref main -f tag=vX.Y.Z -f downstream=all
 gh workflow run release-downstream.yml --ref main -f tag=vX.Y.Z -f downstream=homebrew
 gh workflow run release-downstream.yml --ref main -f tag=vX.Y.Z -f downstream=scoop
+gh workflow run release-downstream.yml --ref main -f tag=vX.Y.Z -f downstream=aur
+gh workflow run release-downstream.yml --ref main -f tag=vX.Y.Z -f downstream=winget
 ```
 
 ### Preview, then stable
