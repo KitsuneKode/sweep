@@ -158,7 +158,7 @@ Root `package.json` scripts are orchestrators (`turbo run build`, etc.).
   detection rejects a script that calls `turbo run` back into the same task
   suffix.
 
-The catalog and lockfile resolve Turbo 2.11.7. Review its installed `docs/README.md`
+The catalog and lockfile resolve Turbo 2.11.13. Review its installed `docs/README.md`
 before changing configuration; this update includes consistent input hashing
 and macOS `SDKROOT` forwarding fixes. Upstream evidence:
 [2.11.6](https://github.com/vercel/turborepo/releases/tag/v2.11.6),

@@ -1,4 +1,4 @@
-import { use } from "react";
+import { use, useEffect } from "react";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { RootProvider } from "fumadocs-ui/provider/tanstack";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
@@ -9,7 +9,7 @@ import { docJsonLd, pageHead } from "../../lib/site";
 import { mdxComponents } from "../../components/mdx";
 
 // Fumadocs types frontmatter titles as optional; every page in docs/ sets one.
-const DEFAULT_TITLE = "Sweep documentation";
+const DEFAULT_TITLE = "sweep documentation";
 
 export const Route = createFileRoute("/docs/$")({
   loader: async ({ params }) => {
@@ -30,16 +30,29 @@ export const Route = createFileRoute("/docs/$")({
       path: page.path,
       url: page.url,
       title: page.data.title ?? DEFAULT_TITLE,
-      description: page.data.description ?? "Sweep documentation",
+      seoTitle: (page.data as { seoTitle?: string }).seoTitle,
+      description: page.data.description ?? "sweep documentation",
+      collection: segments.length <= 1,
       crumbs,
     };
   },
   head: ({ loaderData }) =>
     loaderData
-      ? pageHead(loaderData.title, loaderData.description, loaderData.url, __DOCS_SITE_URL__, {
-          type: "article",
-          jsonLd: docJsonLd(loaderData.title, loaderData.description, loaderData.crumbs),
-        })
+      ? pageHead(
+          loaderData.seoTitle ?? loaderData.title,
+          loaderData.description,
+          loaderData.url,
+          __DOCS_SITE_URL__,
+          {
+            type: "article",
+            jsonLd: docJsonLd(
+              loaderData.title,
+              loaderData.description,
+              loaderData.crumbs,
+              loaderData.collection,
+            ),
+          },
+        )
       : pageHead("Page not found", "This documentation page does not exist.", "/docs", undefined),
   component: Page,
 });
@@ -48,8 +61,14 @@ function Page() {
   const content = docs.getPage(data.path)!;
   const { toc } = use(content.load());
   const Body = content.body;
+  useEffect(() => {
+    const panel = document.getElementById("nd-toc");
+    if (!panel) return;
+    panel.setAttribute("role", "navigation");
+    panel.setAttribute("aria-label", "On this page");
+  }, [data.path]);
   return (
-    <RootProvider>
+    <RootProvider theme={{ storageKey: "sweep-theme" }}>
       <DocsLayout {...layoutOptions} tree={source.getPageTree()}>
         <DocsPage id="main-content" tabIndex={-1} toc={toc}>
           <DocsTitle>{data.title}</DocsTitle>

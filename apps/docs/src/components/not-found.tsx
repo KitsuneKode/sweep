@@ -51,7 +51,7 @@ export function NotFound() {
 
   return (
     <main id="main-content" tabIndex={-1} className="nf">
-      <title>Page not found | Sweep</title>
+      <title>Page not found | sweep</title>
       <meta name="robots" content="noindex" />
       <Link to="/" className="sweep-wordmark nf-home">
         <span className="sweep-wordmark-tab" aria-hidden="true" />
@@ -111,7 +111,7 @@ export function NotFound() {
 export function LoadError({ reset }: { reset: () => void }) {
   return (
     <main id="main-content" tabIndex={-1} className="nf">
-      <title>Could not load this page | Sweep</title>
+      <title>Could not load this page | sweep</title>
       <meta name="robots" content="noindex" />
       <Link to="/" className="sweep-wordmark nf-home">
         <span className="sweep-wordmark-tab" aria-hidden="true" />

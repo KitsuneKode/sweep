@@ -7,7 +7,7 @@ export const Route = createFileRoute("/integrations")({
   head: () => {
     const head = pageHead(
       "Integrations for panels, agents, and CI",
-      "Use Sweep's read-only widget and JSON contracts in Kuwai panels, coding agents, and CI without hiding review or cleanup approval.",
+      "Use sweep's read-only widget and JSON contracts in Kuwai panels, coding agents, and CI without hiding review or cleanup approval.",
       "/integrations",
       __DOCS_SITE_URL__,
     );

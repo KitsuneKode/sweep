@@ -242,19 +242,31 @@ function TuiScreenshotSlot() {
     <section className="sw-shot-slot" aria-labelledby="shot-title">
       <div>
         <p className="sw-shot-kicker">Terminal UI</p>
-        <h2 id="shot-title">A screenshot slot for the C+ TUI redesign</h2>
+        <h2 id="shot-title">Review every artifact before anything moves</h2>
         <p>
-          The projects view, rebuild-cost bar, and guarded rows land here when the terminal redesign
-          ships. The space is reserved at a 16:10 ratio so the page does not move.
+          The full view streams scan results, separates safe output from guarded rows, and keeps the
+          queue empty until you choose what goes. The capture follows the site theme.
         </p>
       </div>
-      <div
-        className="sw-shot-frame"
-        role="img"
-        aria-label="Reserved screenshot space for the terminal UI redesign"
-      >
-        <span />
-        <p>C+ terminal UI screenshot</p>
+      <div className="sw-shot-frame">
+        <img
+          className="sw-shot-image sw-shot-image-dark"
+          src="/tui-full-dark.webp"
+          width="1200"
+          height="749"
+          alt="sweep terminal UI full view in dark mode, listing node_modules, target, cache artifacts, and dangerous custom output with nothing queued"
+          loading="lazy"
+          decoding="async"
+        />
+        <img
+          className="sw-shot-image sw-shot-image-light"
+          src="/tui-full-light.webp"
+          width="1200"
+          height="749"
+          alt="sweep terminal UI full view in light mode, listing node_modules, target, cache artifacts, and dangerous custom output with nothing queued"
+          loading="lazy"
+          decoding="async"
+        />
       </div>
     </section>
   );
@@ -897,7 +909,9 @@ function Start() {
           void copy();
         }}
       >
-        <h2 id="start-title">Point sweep at your projects and copy the first scan.</h2>
+        <h2 id="start-title" className="sr-only">
+          Point sweep at your projects and copy the first scan.
+        </h2>
         <p className="sw-start-line">
           Point sweep at{" "}
           <input

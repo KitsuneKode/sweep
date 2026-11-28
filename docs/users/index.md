@@ -11,7 +11,7 @@ Before your first deletion, read [Safety and trash](safety.md). If you maintain
 several projects, use [Configuration](configuration.md) to exclude valuable
 outputs. [Platforms and large trees](platforms.md) explains runtime requirements
 and what happens when a scan reaches a resource limit. [Compare cleanup tools](compare.md)
-explains where Sweep fits beside npkill, kondo, and disk analyzers.
+explains where sweep fits beside npkill, kondo, and disk analyzers.
 
 [Safety and trash](safety.md#local-data-and-privacy) also covers local plans,
 history and redaction. [Troubleshooting](troubleshooting.md) starts from the

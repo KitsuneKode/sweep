@@ -1,5 +1,6 @@
 ---
 title: Compare sweep with npkill, kondo, and disk analyzers
+seoTitle: "sweep compared with npkill, kondo, dust, and gdu"
 description: Compare sweep with npkill, kondo, dust, gdu, and rm -rf for cleaning node_modules, Rust target folders, and build artifacts safely.
 ---
 

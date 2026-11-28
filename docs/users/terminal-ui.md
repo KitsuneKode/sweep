@@ -1,171 +1,190 @@
 ---
 title: Terminal UI
-description: Review streaming results, select by scope, and confirm a single artifact or queue.
+seoTitle: "sweep terminal UI: projects, full view, and keys"
+description: Review projects or folders, queue artifacts explicitly, and confirm every removal.
 ---
 
-Open the UI in a terminal with interactive stdin and stdout:
+Open the UI in an interactive terminal:
 
 ```sh
 sweep ui .
 ```
 
-The left pane narrows the current scope. The right pane lists matched artifacts.
-Results appear while scanning, then sizes fill in. A checked box (`[x]`) means queued;
-it does not mean deleted. The next symbol shows risk: `✓` safe, `!` caution,
-`✗` dangerous, and `⊘` blocked. Risk and queue state remain distinct when a row
-is focused or color is disabled. A size prefixed with `~` is incomplete or approximate.
-An `INCOMPLETE` scan cannot apply or export a cleanup plan.
+`sweep ui` opens in **Projects view**. The queue starts empty. Nothing is
+removed until you queue artifacts, open the review, and confirm it. To open the
+lower-level folder interface directly, run `sweep ui --view full` or press `b`
+during a session.
 
-The sidebar separates items from bytes: `535 of 3,192 items queued` can be
-`99% of bytes` when a few large artifacts contain almost all the measured
-data. This is queue coverage, not deletion or scan completion. During a scan,
-the meter instead labels sizing progress; the number of discoveries can still
-grow. Partial byte estimates do not display an exact coverage percentage.
+## Projects view
 
-Fresh interactive scans start with an empty queue. Choose **Queue safe items**
-for recognized safe artifacts in the current view, or use individual checkboxes.
-Selection is explicit even when a scanner's default plan policy proposes items.
+Projects view answers the common question first: which projects have build
+output you no longer need? Each row is one project, normally a git work tree or
+the nearest folder with a project manifest. Rows are grouped as **Finished
+worktrees**, **Idle 30+ days**, **Worked on recently**, and **No activity
+found**, largest first.
 
-Enter opens the focused item's details or browses a folder. **Review queue (N)**
-opens confirmation for the **whole queue**; `c` is its key in every terminal.
-Ctrl+Enter also works where the terminal sends that chord distinctly.
-`x` or `d` opens confirmation
-for **only this item**, including inside inspect. The single-item dialog says
-how many other items stay queued, and the result says how many remain queued.
-Inside confirmation, press `y` to proceed or `n` / Esc to cancel. Enter gives
-a reminder; it does not confirm a destructive operation.
+The header reports reclaimable output, how much of it is in idle projects, and
+how much you have queued. Unknown activity is shown as `?`; those projects are
+never queued by the idle-project shortcut.
 
-While applying, Sweep shows preparation, completed artifact operations,
-elapsed time and the active path. A large directory can remain at `0 of 1`
-completed artifacts while work continues inside it. Press `m` to pause or resume
-loader animation; counts, elapsed time and cancellation continue either way.
-Supported native Linux engines also show successful entries removed
-inside that artifact, including files, directories and symlinks. This count
-is not a byte percentage or an estimate of physical disk space reclaimed.
-Other backends show elapsed activity without inventing a per-file count.
-The final report decides which artifacts completed.
+Linked git worktrees use the repository name with a state suffix such as
+`app · merged`, `app · worktree`, or `app · branch missing`. A clean worktree
+whose commits are proven merged into the verified default branch, and that has
+not been touched for a day, appears under **Finished worktrees**. A missing
+tracking branch is a prompt to check git; it is not treated as finished. sweep
+still removes only build output. It never removes the worktree or branch.
 
-Esc, Ctrl+C or the stop control requests cancellation and keeps the UI open
-for the report. Completed deletions are not undone. Continuous writers or
-path changes can leave an artifact partially removed; pause builds and sync
-jobs in the selection before cleaning.
+Open a project with Enter to review its artifacts by path. Space on a project
+queues its safe and caution artifacts; Space on an artifact queues only that
+artifact. Queued does not mean deleted.
 
-To review larger artifacts first without hiding them by default, use `/` and
-enter `>1MiB`, or sort by size. Small or empty artifacts remain available for
-deliberate cleanup. Filters narrow the view; applying the queue still includes
-queued items outside that view.
+### Projects view keys
 
-## Projects first
+| Key                | Action                                                    |
+| ------------------ | --------------------------------------------------------- |
+| Up / Down, `j`/`k` | Move the cursor; the wheel also moves it                  |
+| Enter or `l`       | Open a project; on an artifact, open details              |
+| `h` or Esc         | Close the project or unwind one layer                     |
+| Space              | Queue or unqueue the project or artifact                  |
+| `a`                | Queue every removable artifact visible in Projects view   |
+| `i`                | Queue safe artifacts in projects idle for 30 days or more |
+| `u`                | Clear the queue                                           |
+| `x` or `d`         | Review removal of only the focused project or artifact    |
+| `c`                | Review the whole queue                                    |
+| `/`                | Search projects                                           |
+| `b`                | Switch to Full view                                       |
+| `t`                | Cycle dark, light, and auto themes                        |
+| `q`                | Quit                                                      |
 
-`sweep ui` opens on your projects, not on a wall of folders. Each row is one
-project (a git work tree, or the nearest folder with a manifest; never your home
-folder), grouped into **Finished worktrees**, **Idle 30+ days**, **Worked on
-recently**, and **No activity found** (projects whose activity could not be
-proven), biggest first. Unknown-activity projects show `?` for idle time and
-are never queued by `i`. The line at the top says how much you can reclaim, how
-much of it sits in idle projects, and once you queue something, how much is
-queued.
+In a removal review, `y` removes permanently, `t` uses trash when available,
+and Esc cancels. A review always names the deletion mode and the paths it will
+operate on.
 
-Linked git worktrees name their repository instead of the folder they sit in
-(`app · merged`, `app · worktree`, `app · branch missing`). A clean worktree
-whose own commits are proven merged into the repository's verified default
-branch, and that nobody has touched for a day, is listed first under **Finished
-worktrees**. A worktree whose remote tracking branch is missing shows `app ·
-branch missing` on the row and **Tracking branch missing · check git** in the
-details margin, and is never listed as finished. That is a hint about which
-build output you are done with: sweep still removes only build output, never
-the worktree or its branch.
+## Full view
 
-- Space queues a whole project's safe and caution items, or unqueues them.
-- Enter opens a project to show its artifacts by path; Space then queues one.
-- `i` queues every safe item in projects idle 30+ days.
-- `b` switches to the full view: folder tree, columns, risk legend, removal by
-  item, ranges and patterns. `b` again comes back. The queue is shared.
+Full view is the detailed folder interface. The left pane narrows the current
+scope; the right pane lists matched artifacts. Results appear while scanning,
+then exact sizes fill in. A checked box means queued, not deleted.
 
-The header names DRY RUN and TRASH modes in both views. To open on the full
-view, run `sweep ui --view full`.
+Risk and queue state are separate. `✓` means safe, `!` caution, `✗` dangerous,
+and `⊘` blocked. A size prefixed with `~` is cached, incomplete, or approximate.
+An incomplete scan cannot apply or export a cleanup plan.
 
-## Everyday controls
+The sidebar separates item count from bytes. `535 of 3,192 items queued` can
+also be `99% of bytes` when a few large artifacts contain most of the measured
+data. During scanning, the meter describes sizing progress; discovery can still
+continue. Filters narrow what you see, but they do not remove hidden items from
+an existing queue.
 
-| Key                 | Action                                             |
-| ------------------- | -------------------------------------------------- |
-| Up / Down           | Move the artifact cursor                           |
-| Home / End          | First / last row                                   |
-| Page Up / Page Down | Move one viewport                                  |
-| Space               | Queue or unqueue the focused artifact              |
-| Tab / Shift+Tab     | Change pane focus                                  |
-| `/`                 | Filter candidates                                  |
-| `i`                 | Inspect path, kind, reasons and selection          |
-| Ctrl+K / F2         | Search actions, settings and shortcuts             |
-| Ctrl+O              | Switch to another folder (fuzzy search or a path)  |
-| Backspace           | Browse one folder up; from the top, all folders    |
-| `f`                 | Filter by risk, kind, size or age                  |
-| `x` or `d`          | Request confirmation for just the focused artifact |
-| Enter               | Open item details or browse a folder               |
-| `c` or Ctrl+Enter   | Review the queued selection (always confirms)      |
-| `s` / `a`           | Queue safe / visible safe+caution                  |
-| `u`                 | Unqueue everything, including hidden artifacts     |
-| `U` (Shift-U)       | Unqueue visible artifacts; keep hidden selections  |
-| `o`                 | Cycle size, name and age sort                      |
-| `m`                 | Pause or resume activity animation                 |
-| `r`                 | Rescan, including current pattern edits            |
-| `p`                 | Open the pattern catalog                           |
-| `S`                 | Save the current queue as a plan                   |
-| `y`                 | Copy focused path via terminal clipboard support   |
-| `?`                 | Show complete help                                 |
-| Esc                 | Close or unwind one layer                          |
-| `q` / Ctrl-C        | Quit; during apply, request cancellation           |
+### Full view movement and queue keys
 
-Arrow keys are the primary navigation. Vim-style aliases are available in help.
-Modified letters do not activate plain-letter actions: Ctrl+S does not queue
-items, and Ctrl+Y does not confirm removal. Text inputs retain their editing
-chords. Ctrl+U / Ctrl+D page lists; Ctrl+C cancels active work.
-Mouse wheel moves the cursor as well as the viewport. The scrollbar supports
-seeking; an item cannot stay selected off-screen because the viewport moved alone.
+| Key                                | Action                                            |
+| ---------------------------------- | ------------------------------------------------- |
+| Up / Down, `j`/`k`                 | Move the artifact cursor                          |
+| Home / End, `g` / `G`              | First or last row                                 |
+| PageUp / PageDown, Ctrl+U / Ctrl+D | Page up or down                                   |
+| Left / Right, `h` / `l`            | Fold or open a group                              |
+| `w` / `e`                          | Collapse or expand all groups                     |
+| Space                              | Queue or unqueue the focused artifact             |
+| `v`                                | Start a visual range; Space queues the range      |
+| `a` / `s`                          | Queue all removable / safe artifacts              |
+| `u` / `U`                          | Clear the entire queue / only visible queued rows |
+| `x` or `d`                         | Review removal of only the focused artifact       |
+| `c` or Ctrl+Enter                  | Review the whole queue                            |
+
+Single-artifact removal is explicit. The dialog says how many other artifacts
+remain queued, and the result says how many remain afterward. Enter in a review
+shows a reminder; it does not confirm destruction.
+
+### Full view filtering and browsing keys
+
+| Key             | Action                                               |
+| --------------- | ---------------------------------------------------- |
+| `/`             | Filter the list                                      |
+| Tab / Shift+Tab | Move pane focus                                      |
+| `1` through `4` | Filter by risk tier                                  |
+| `f`             | Filter by risk, kind, size, or age                   |
+| `o`             | Sort by size, name, or age                           |
+| Enter or `i`    | Open artifact details                                |
+| Ctrl+K or F2    | Search actions and settings                          |
+| Ctrl+O          | Switch folder                                        |
+| `b`             | Return to Projects view                              |
+| Backspace       | Go up one folder                                     |
+| `y`             | Copy the focused path where the terminal supports it |
+| `S`             | Save the queue as a plan                             |
+| `p`             | Open the pattern catalog                             |
+
+Use `/` with filters such as `kind:node_modules`, `risk:safe`, `>100MiB`,
+`older:30d`, `is:dir`, or `!term`. To review large artifacts first without
+hiding small ones permanently, sort by size instead.
+
+## Pattern editor
+
+Press `p` in Full view to edit the active pattern catalog. Space toggles a
+pattern, `/` filters the catalog, `a` adds a custom pattern, `d` removes a
+custom pattern, and `r` rescans with the current set. `w` or `W` starts the
+save flow. If a `.sweeprc` already exists, sweep asks you to review the file
+before writing and refuses the save if it changes during review. Pattern edits
+change discovery; they never queue or remove anything by themselves.
+
+## Review and apply
+
+The review dialog is the destructive boundary. Check the target root, every
+queued path, the deletion mode, and the size estimate before continuing. Choose
+`y` only when those paths are the ones you intended. Choose `t` to use
+target-local trash when that mode is available.
+
+While applying, sweep shows preparation, completed artifact operations, elapsed
+time, and the active path. A large directory can remain at `0 of 1` completed
+artifacts while work continues inside it. Supported native Linux engines also
+show successful entries removed inside that artifact. That count is not a byte
+percentage or a promise of physical space reclaimed.
+
+Press `m` to pause or resume activity animation. Counting, elapsed time, and
+cancellation continue either way. Press Ctrl+C or the stop control to request
+cancellation. Completed deletions are not undone, and a writer active during
+cleanup can leave an artifact partially removed. Close build processes before
+confirming.
 
 ## Switching folders
 
-Ctrl+O opens **switch folder** without leaving the session. It lists the
-folder one level up, folders you cleaned before, projects inside the current
-folder (two levels deep) and projects beside it. Type to fuzzy-match, or type
-a path such as `~/code` or `../api` to go anywhere; a path completes from the
-folders around it. Enter rescans there.
+Ctrl+O opens **switch folder** without leaving the session. It lists the parent
+folder, folders you cleaned before, projects inside the current folder, and
+projects beside it. Type to fuzzy-match, or type a path such as `~/code` or
+`../api`. Enter rescans there.
 
-A switch runs the same checks as `sweep ui <path>`: protected roots and
-unreadable folders are refused in the card, and the new folder's own `.sweeprc`
-applies. The queue starts empty; nothing queued in the previous folder is
-removed. A switch waits while a cleanup is running. Recent folders come from
-the cleanup history Sweep already keeps; the switcher stores nothing new.
+The new folder goes through the same root and readability checks as
+`sweep ui <path>`, and its own `.sweeprc` applies. The queue starts empty;
+nothing queued in the previous folder follows you. Switching waits while an
+apply is running. Recent folders come from the cleanup history sweep already
+keeps; the switcher stores no additional history.
 
-## Sizes before they are measured
+## Cached sizes
 
-After a completed scan, the terminal UI keeps each artifact's measured size in
-`size-cache.json` under Sweep's configuration directory (owner-only
-permissions; artifact paths, filesystem identities and byte counts). The next
-scan shows those sizes as soon as a folder is found, marked `~`, and replaces
-each one when it is measured again. A cached size is only used for the same
-folder (same device and inode); a replaced folder starts unknown. The CLI and
-every removal always measure fresh. Delete the file to clear it.
+After a completed scan, the UI keeps measured artifact sizes in
+`size-cache.json` under the sweep configuration directory. The file uses
+owner-only permissions and contains artifact paths, filesystem identities, and
+byte counts. The next scan shows matching sizes immediately with `~`, then
+replaces them as fresh measurements arrive. A cache entry is used only for the
+same filesystem object. CLI scans and removal always measure fresh. Delete the
+file to clear the cache.
 
-## Color and motion preferences
+## Theme, color, and motion
 
-Sweep uses the terminal's font and size. There are three themes:
+There are three themes:
 
-- **auto** follows the terminal: it asks for the terminal's background before
-  drawing, picks dark or light from it and keeps the terminal's own colour and
-  transparency as the canvas.
-- **dark** and **light** are Sweep's own solid canvas, the same in every
-  terminal whatever its background or transparency.
+- **auto** follows the terminal background and preserves terminal transparency.
+- **dark** and **light** use sweep's own solid canvas.
 
-Pass `sweep ui --theme dark` (or `light`, `auto`), or set `SWEEP_THEME` in your
-shell profile; the flag wins over the saved choice for that session. Inside
-the UI, `t` cycles dark, light and auto. A nonempty `NO_COLOR` environment variable
-uses neutral colors; symbols and labels still identify risk, focus and queue state.
-Theme, sorting and animation changes are saved on normal session exit in
-`ui-preferences.json` under Sweep's configuration directory. Paths, selections,
-filters and deletion modes are not saved there. Invalid or unsafe preference
-files use defaults. If saving fails, Sweep reports it without changing the
-cleanup outcome. A hard-killed session may lose unsaved appearance changes.
+Pass `--theme dark`, `--theme light`, or `--theme auto`, set `SWEEP_THEME`, or
+press `t` in the UI. The flag wins for that session. A nonempty `NO_COLOR`
+uses neutral colors; symbols and labels still carry risk, focus, and queue
+state.
+
+Theme, sort, and animation preferences are saved on normal session exit in
+`ui-preferences.json` under the sweep configuration directory. Paths,
+selections, filters, and deletion modes are not saved there. Invalid or unsafe
+preference files use defaults.
 
 To start with loader animation paused:
 
@@ -173,115 +192,20 @@ To start with loader animation paused:
 SWEEP_REDUCED_MOTION=1 sweep ui .
 ```
 
-PowerShell uses `$env:SWEEP_REDUCED_MOTION = '1'` before running `sweep ui .`.
-The `m` key changes the animation preference. It also
-works during confirmation and deletion. Search and pattern inputs keep `m`
-as ordinary text. Keyboard navigation, queue changes and dialogs appear instantly.
+PowerShell uses `$env:SWEEP_REDUCED_MOTION = '1'` before starting the UI.
 
-The inspector shows the scan root and artifact path separately, wraps long
-values and keeps its action hints visible. Page Up / Page Down scroll its details.
+Mouse wheel input moves the cursor, and the scrollbar supports seeking. Text
+inputs keep their editing chords. Modified letters do not trigger plain-letter
+actions: Ctrl+S does not save a plan and Ctrl+Y does not confirm removal.
 
-## Mouse controls and actions
+## If the scan or apply fails
 
-- Click an artifact name to focus it; repeated name clicks do not queue it.
-- Click its checkbox to queue or unqueue it. Right-clicks and drags do not toggle selection.
-- Click a folder name to browse it, its arrow to expand it, or its checkbox to toggle eligible subtree items.
-- Choose **Actions** or press Ctrl+K / F2, then type an action or shortcut to find filtering, selection, sorting, patterns and appearance settings.
-- Use **Previous** and **Next** to reach every menu page by mouse. Keyboard arrows and Tab also navigate it.
-- **Current folder details** shows the full path and current filtered counts when the sidebar label is shortened.
+A scan error stays in the UI with the reason. Correct the path, permission, or
+configuration problem and rescan. If an apply fails, failed artifacts remain
+visible with their reasons; completed artifacts are reported as completed. Do
+not repeatedly confirm in the hope that a partial removal will finish. Inspect
+the failure, close writers, and review the remaining queue again.
 
-Folder checkboxes exclude dangerous and blocked items. They leave separately
-queued dangerous items untouched when toggling off; use **Clear queue in this
-view** or **Clear whole queue** to clear those selections explicitly.
-The queue covers the whole target. Browsing and filters change the view, not the
-queue; confirmation names queued items outside the current view. Confirmation
-captures the reviewed IDs and paths, and applying leaves the browsed folder intact.
-At less than 40 columns or 12 rows, confirmation asks you to resize before
-authorizing removal. Cancelling remains available.
-
-If you configured a size ceiling, confirmation offers **Override size ceiling**
-(`f`). It applies only to this reviewed operation, then resets. You still confirm
-the same item IDs and paths. The override does not disable protected-path,
-identity, mount or resource checks. Use **Restore size ceiling** to reverse the
-choice before confirming. There is no default byte ceiling.
-
-## Remove just the item you inspected
-
-1. Move to an artifact and press `i`.
-2. Read its full path and match reasons.
-3. Press `x` or `d` inside inspect.
-4. Read the one-artifact confirmation and choose delete or trash.
-5. Confirm with `y`, or use Esc to cancel.
-
-Inspect pins the artifact ID it displays. This action does not add the current
-scope, a collapsed group, or other queued items to the request. Group headers,
-blocked candidates and incomplete scans cannot use it. It removes a matched file
-or directory artifact; Sweep is not a general-purpose file browser.
-
-## Work with scopes and filters
-
-In the scope pane, Right expands a folder and then moves to its first child;
-Left collapses it or moves to its visible parent. Size updates keep the cursor
-on the same folder while ordering changes. `u` works from either the artifact
-list or scope pane. During scanning it also prevents later discoveries from
-automatically repopulating the queue. `U` affects currently visible artifacts;
-new discoveries still follow the scan's normal selection policy.
-
-Entering a scope changes what you see. Space on a scope queues or unqueues its
-eligible subtree. Hiding an item with a filter does not necessarily unqueue it:
-read the confirmation's queued totals before applying a whole selection.
-
-Terms are separated by spaces and combined. Examples:
-
-```text
-kind:target
-path:apps/ >100MB
-older:30d is:queued
-risk:dangerous !path:vendor/
-```
-
-Use `older:`, `newer:`, `is:symlink`, `is:stub`, `is:unqueued` and size comparisons
-when useful. Unknown modification times do not match age filters. Bulk selection
-and visual ranges skip dangerous and blocked entries; deliberately select risky
-items one at a time if you have verified them.
-
-## Feedback and recovery
-
-Sizes and counts update progressively, while rows keep discovery order until the
-scan finishes. Esc closes one layer at a time and never quits. In the confirmation,
-`t` switches deletion versus local trash. Read the displayed verb before `y`.
-
-After a scan error, dismissing the dialog keeps the scan incomplete. Narrow the
-root and rescan. During apply, cancellation stops new candidates after the current
-operation settles; already deleted contents cannot be restored by cancellation.
-
-Queue and single-artifact deletion stay in the interactive session. The apply
-view shows an animated activity indicator, elapsed time, the current artifact,
-completed removal counts and estimated bytes removed or moved. Counts describe
-whole artifacts, not a percentage of files inside an active directory.
-
-Press Ctrl-C to stop admitting new removals. The view changes to **Stopping**
-and remains open until in-flight work settles and its report arrives. Completed
-deletions are not undone. The list removes confirmed deleted or covered rows,
-retains failed and unattempted rows, and shows the final outcome counts. If the
-backend returns no reliable report, rescan before another apply.
-
-Before applying, confirmation shows the configured GiB ceiling and previews
-high-risk items before smaller safe items, with risk labels and estimated sizes.
-Current size is checked again before removal unless an explicit launch override
-was authorized. Validation and sizing show their current path and item progress.
-A known size refusal or lock conflict removes nothing and keeps the queue; reduce
-the queue, adjust the reviewed ceiling, or inspect the held session. An unknown
-outcome still requires a rescan. Ctrl-C stops scheduling without rolling back
-completed deletions.
-
-If the interactive view fails during removal, Sweep stops scheduling work and
-waits for the engine's report before closing the terminal. The exit summary keeps
-known deletion counts and reports the view failure. If the engine report is also
-unavailable, it marks the filesystem outcome unknown; inspect the recovery journal
-and disk before retrying.
-
-The artifact pane labels the folder being viewed and the current sort order.
-In the sidebar, `›` beside a checkbox marks that active view. The highlighted
-keyboard row is only a navigation cursor: Up / Down and scrollbar dragging do
-not browse or queue it. Enter or clicking its name opens the folder.
+For the safety rules behind risk tiers, protected paths, trash, interruption,
+and recovery, read [Safety and trash](safety.md). For saved plans and scripted
+review, read [Automation](automation.md).

@@ -39,7 +39,7 @@ describe("landing page claims and arithmetic", () => {
     expect(LANDING_SCAN_FIXTURE.artifacts.map((artifact) => artifact.path)).toEqual([
       "engine/target",
       "web/node_modules",
-      "web/.next",
+      "web/.vite",
       "api/node_modules",
       "web/.turbo",
     ]);
