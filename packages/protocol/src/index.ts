@@ -192,7 +192,7 @@ export interface CliOptions {
   includeDangerous: boolean;
   select: SelectionMode;
   /** `sweep ui --view`: the screen the session opens on. */
-  view?: "projects" | "full";
+  view?: "projects" | "full" | "space";
   /** `sweep ui --theme` or SWEEP_THEME: auto follows the terminal's background. */
   theme?: "auto" | "dark" | "light";
   /** --idle: only select artifacts in projects idle at least this long (ms). */
@@ -497,6 +497,22 @@ export const SPACE_CATEGORY_IDS = [
   "other",
 ] as const;
 export type SpaceCategoryId = (typeof SPACE_CATEGORY_IDS)[number];
+
+/** Compiled display names for the fixed eleven Space categories. */
+export const SPACE_CATEGORY_LABELS: Readonly<Record<SpaceCategoryId, string>> = Object.freeze({
+  apps: "Apps",
+  developer: "Developer",
+  photos: "Photos",
+  videos: "Videos",
+  music: "Music",
+  documents: "Documents",
+  downloads: "Downloads",
+  system_data: "System data",
+  caches: "Caches",
+  trash: "Trash",
+  other: "Other",
+});
+
 export type SpaceScope = "home" | "volume" | "path";
 export type SpaceMetric = "allocated" | "apparent";
 export type SpaceIncompleteReason =

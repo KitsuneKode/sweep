@@ -20,7 +20,7 @@ const WORD_VALUE_OPTIONS: Record<string, string> = {
   "--select": "default safe all none",
   "--resource-profile": "balanced low-memory",
   "--max-size-gb": "none",
-  "--view": "projects full",
+  "--view": "projects full space",
   "--theme": "auto dark light",
   "--scope": "home volume path",
   "--metric": "allocated apparent",

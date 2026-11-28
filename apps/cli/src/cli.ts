@@ -270,8 +270,8 @@ export function makeProgram(): Command {
     .argument("[path]", "Directory to scan interactively", ".")
     .option("--trash", "Move candidates to .sweep-trash-<ts>/ instead of deleting", false)
     .addOption(
-      new Option("--view <view>", "Start on the projects view or the full folder view")
-        .choices(["projects", "full"])
+      new Option("--view <view>", "Start on projects, the full folder view, or read-only space")
+        .choices(["projects", "full", "space"])
         .default("projects"),
     )
     .addOption(

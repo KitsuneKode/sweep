@@ -9,6 +9,7 @@ It does not queue, plan, move, or remove anything, and it does not create a
 saved plan.
 
 ```sh
+sweep ui --view space
 sweep space
 sweep space ~/Projects
 sweep space / --scope volume --verbose
@@ -85,6 +86,12 @@ IDs, but no target path, mount label, project name, filename, or free-text
 warning. Interactive scans use a matching snapshot only as a stale instant-start
 label while a fresh scan runs. `--no-cache` ignores and does not write it. Every
 final report is freshly scanned.
+
+`sweep ui --view space` shows the same eleven-category report interactively.
+It has no queue, review, deletion, cache-clean, Trash, or `c` handoff action.
+Opening `sweep ui` inside the home directory also starts in this read-only
+Space view; explicitly requesting the projects or full view on `~` remains
+refused.
 
 `sweep space` reports; it never cleans. To review developer artifacts, open a
 specific project with `sweep ui <project>` and use the normal review and
