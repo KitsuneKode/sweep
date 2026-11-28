@@ -1205,10 +1205,20 @@ export function SweepApp({
 
   const matchingCommands = (query: string) => {
     const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-    return menuCommands.filter((command) => {
-      const text = `${command.label} ${command.shortcut}`.toLocaleLowerCase();
-      return terms.every((term) => text.includes(term));
-    });
+    return (
+      menuCommands
+        .map((command, index) => ({ command, index }))
+        .filter(({ command }) => {
+          const text = `${command.label} ${command.shortcut}`.toLocaleLowerCase();
+          return terms.every((term) => text.includes(term));
+        })
+        // Enabled actions stay above the UNAVAILABLE group; stable ordering keeps
+        // the first row actionable whenever any matching action is enabled.
+        .sort(
+          (a, b) => Number(a.command.disabled) - Number(b.command.disabled) || a.index - b.index,
+        )
+        .map(({ command }) => command)
+    );
   };
   const filteredCommands = matchingCommands(menuQuery);
   const updateMenuQuery = (value: string) => {
@@ -1431,6 +1441,10 @@ export function SweepApp({
         submitPatternDraft,
         requestSingleApply,
         requestInspectedApply: reviewInspected,
+        toggleInspectedSelection: () => {
+          const id = inspectedIdRef.current;
+          if (id) mutate((s) => toggleSelectionById(s, id));
+        },
         confirmSingle,
         abortApply,
         notify: setNotice,
@@ -1878,6 +1892,10 @@ export function SweepApp({
             targetDir={state.targetDir}
             onClose={() => setInspect(false)}
             onReview={reviewInspected}
+            onToggleQueue={() => {
+              const id = inspectedIdRef.current;
+              if (id) mutate((s) => toggleSelectionById(s, id));
+            }}
           />
         ) : null}
         {!foregroundOverlay && showHelp ? (

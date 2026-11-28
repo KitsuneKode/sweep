@@ -2,10 +2,9 @@ import { bold, fg, t } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { sanitizeTerminalText } from "@kitsunekode/sweep-protocol";
 import { jumpLabel, tildePath, type JumpSource, type JumpTarget } from "./folder-jump.js";
-import { keycap } from "./presentation.js";
 import { clipCells } from "./text-cells.js";
 import type { ThemeTokens } from "./theme.js";
-import { Modal } from "./widgets.js";
+import { Modal, ModalFooter } from "./widgets.js";
 
 const WIDTH = 72;
 
@@ -91,9 +90,13 @@ export function FolderJump({
       width={WIDTH}
       height={Math.min(height - 2, room + 12)}
       footer={
-        <text
-          content={t`${keycap("↑↓", tokens)} ${fg(tokens.textMuted)("choose")}  ${keycap("enter", tokens)} ${fg(tokens.textMuted)("scan there")}  ${keycap("esc", tokens)} ${fg(tokens.textMuted)("stay")}`}
-          wrapMode="none"
+        <ModalFooter
+          tokens={tokens}
+          actions={[
+            { key: "↑↓", label: "choose" },
+            { key: "enter", label: "scan there", primary: true },
+            { key: "esc", label: "stay" },
+          ]}
         />
       }
     >

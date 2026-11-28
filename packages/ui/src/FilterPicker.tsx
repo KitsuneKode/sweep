@@ -1,7 +1,6 @@
 import { formatBytes } from "@kitsunekode/sweep-display";
 import { bold, fg, t } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
-import { ActionButton } from "./ActionButton.js";
 import {
   FACET_GROUP_LABEL,
   isFacetActive,
@@ -9,11 +8,11 @@ import {
   type FacetState,
   type FacetTally,
 } from "./filter-facets.js";
-import { keycap, riskGlyph } from "./presentation.js";
+import { riskGlyph } from "./presentation.js";
 import { sanitizeTerminalText } from "@kitsunekode/sweep-protocol";
 import { clipCells } from "./text-cells.js";
 import { riskColor, type ThemeTokens } from "./theme.js";
-import { Modal } from "./widgets.js";
+import { Modal, ModalFooter } from "./widgets.js";
 
 type Line =
   | { kind: "section"; label: string }
@@ -83,16 +82,14 @@ export function FilterPicker({
       width={WIDTH}
       height={Math.min(height - 2, shown.length + 9)}
       footer={
-        <box flexDirection="column">
-          <text
-            content={t`${keycap("space", tokens)} ${fg(tokens.textMuted)("toggle")}  ${keycap("c", tokens)} ${fg(tokens.textMuted)("clear")}  ${keycap("enter", tokens)} ${fg(tokens.textMuted)("done")}`}
-            wrapMode="none"
-          />
-          <box flexDirection="row" gap={1}>
-            <ActionButton tokens={tokens} label="Clear facets" onPress={onClear} />
-            <ActionButton tokens={tokens} label="Done" primary onPress={onClose} />
-          </box>
-        </box>
+        <ModalFooter
+          tokens={tokens}
+          actions={[
+            { key: "space", label: "toggle" },
+            { key: "c", label: "clear", onPress: onClear },
+            { key: "enter", label: "done", primary: true, onPress: onClose },
+          ]}
+        />
       }
     >
       <text content={summary} wrapMode="none" />
