@@ -5,11 +5,14 @@ import {
   Ban,
   Check,
   Copy,
+  Hammer,
   Keyboard,
+  Package,
   ReceiptText,
   RotateCcw,
   ScanSearch,
   ShieldCheck,
+  SlidersHorizontal,
   Workflow,
   type LucideIcon,
 } from "lucide-react";
@@ -27,14 +30,13 @@ import {
   IDLE_REPORT,
   INSTALL,
   KEY_GROUPS,
+  LANDING_SCAN_FIXTURE,
   PHASES,
   RACE,
   STREAM_EVENTS,
   formatBinaryBytes,
-  type Phase,
 } from "./content";
 import { SiteFooter, SiteHeader } from "../site-chrome";
-import { QueueDemo } from "./queue-demo";
 
 export function Landing() {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -44,6 +46,7 @@ export function Landing() {
       <SiteHeader />
       <main id="main-content" tabIndex={-1} className="sw-frame">
         <Hero />
+        <TuiScreenshotSlot />
         <CatalogStrip />
         <Idle />
         <Refuses />
@@ -118,21 +121,15 @@ function useCopy(text: string) {
 /* ── Hero: the product is the hero ──────────────────────────────────── */
 
 function Hero() {
-  const [phase, setPhase] = useState<Phase>("scan");
   const [copied, copy] = useCopy(AGENT_PROMPT);
   return (
     <section className="sw-hero" aria-labelledby="hero-title">
       <div className="sw-hero-grid">
-        <div className="sw-hero-title">
-          <h1 id="hero-title">
-            Reclaim gigabytes. <br />
-            Delete nothing by surprise.
-          </h1>
-        </div>
         <div className="sw-hero-copy">
+          <h1 id="hero-title">Find node_modules and target. Reclaim gigabytes safely.</h1>
           <p className="sw-hero-lead">
-            sweep is a free, open-source CLI that finds node_modules, target, .next and other build
-            output across your projects, shows what each one is, and removes only what you tick.
+            sweep is a free, open-source CLI that finds build output across your projects, shows
+            what each artifact is, and removes only what you tick.
           </p>
           <div className="sw-hero-actions">
             <Link to="/docs/$" params={{ _splat: "users/getting-started" }} className="sw-btn">
@@ -161,20 +158,97 @@ function Hero() {
           </div>
         </div>
         <div className="sw-hero-demo">
-          <div className="sw-window" data-ui>
-            <span className="sw-panel-tab">Try it · sample tree, not your disk</span>
-            <QueueDemo onPhaseChange={setPhase} />
-          </div>
+          <StorageCard />
         </div>
       </div>
       <ol className="sw-phases" aria-label="How a run goes">
         {PHASES.map((step) => (
-          <li key={step.id} aria-current={step.id === phase ? "step" : undefined}>
+          <li key={step.id}>
             <span className="sw-phases-name">{step.name}</span>
             <span className="sw-phases-line">{step.line}</span>
           </li>
         ))}
       </ol>
+    </section>
+  );
+}
+
+const COST_ICONS = {
+  cache: RotateCcw,
+  install: Package,
+  build: Hammer,
+  custom: SlidersHorizontal,
+} as const;
+
+function StorageCard() {
+  const total = LANDING_SCAN_FIXTURE.totalBytes;
+  return (
+    <figure className="sw-storage-card" data-ui>
+      <figcaption>
+        <span className="sw-storage-kicker">Real scan fixture · 5 artifacts</span>
+        <span className="sw-storage-headline">
+          <strong>{formatBinaryBytes(total)}</strong>
+          <span>reclaimable output</span>
+        </span>
+        <span className="sw-storage-sub">
+          {LANDING_SCAN_FIXTURE.candidateCount} safe candidates, queued only after review
+        </span>
+      </figcaption>
+      <div
+        className="sw-storage-bar"
+        role="img"
+        aria-label={`${formatBinaryBytes(total)} split by rebuild cost`}
+      >
+        {LANDING_SCAN_FIXTURE.segments
+          .filter((segment) => segment.bytes > 0)
+          .map((segment) => (
+            <span
+              key={segment.cost}
+              data-cost={segment.cost}
+              style={{ flexBasis: `${(segment.bytes / total) * 100}%` }}
+            />
+          ))}
+      </div>
+      <ul className="sw-storage-legend">
+        {LANDING_SCAN_FIXTURE.segments.map((segment) => {
+          const Icon = COST_ICONS[segment.cost];
+          return (
+            <li key={segment.cost} data-cost={segment.cost}>
+              <Icon aria-hidden="true" />
+              <span>{segment.label}</span>
+              <strong>{formatBinaryBytes(segment.bytes)}</strong>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="sw-storage-insight">
+        <span aria-hidden="true" />
+        {formatBinaryBytes(LANDING_SCAN_FIXTURE.installAndBuildBytes)} of that{" "}
+        {formatBinaryBytes(total)} is in node_modules and target folders.
+      </p>
+    </figure>
+  );
+}
+
+function TuiScreenshotSlot() {
+  return (
+    <section className="sw-shot-slot" aria-labelledby="shot-title">
+      <div>
+        <p className="sw-shot-kicker">Terminal UI</p>
+        <h2 id="shot-title">A screenshot slot for the C+ TUI redesign</h2>
+        <p>
+          The projects view, rebuild-cost bar, and guarded rows land here when the terminal redesign
+          ships. The space is reserved at a 16:10 ratio so the page does not move.
+        </p>
+      </div>
+      <div
+        className="sw-shot-frame"
+        role="img"
+        aria-label="Reserved screenshot space for the terminal UI redesign"
+      >
+        <span />
+        <p>C+ terminal UI screenshot</p>
+      </div>
     </section>
   );
 }
@@ -300,8 +374,8 @@ function Refuses() {
   const [active, setActive] = useState(0);
   const item = CATALOG[active]!;
   return (
-    <section className="sw-section" aria-labelledby="refuses-title">
-      <SectionHead id="refuses-title" title="Built to refuse">
+    <section className="sw-section" aria-labelledby="safety-title">
+      <SectionHead id="safety-title" title="Safety refuses what it cannot prove">
         <p>
           A name match is a candidate, not a verdict. sweep explains every item, checks it again
           right before removal, and accounts for every outcome.{" "}
@@ -310,6 +384,15 @@ function Refuses() {
           </Link>
         </p>
       </SectionHead>
+
+      <ul className="sw-safety-facts" aria-label="Safety facts">
+        <li>
+          Reclaimable means safe plus caution. Dangerous and blocked stay guarded and excluded.
+        </li>
+        <li>A tilde means the size is partial or approximate.</li>
+        <li>Shared hardlinked inodes are counted once.</li>
+        <li>Unknown activity or unverifiable tracked state is not preselected.</li>
+      </ul>
 
       <div className="sw-bento">
         <Panel
@@ -833,6 +916,7 @@ function Start() {
           </TabsList>
           {INSTALL.map((method) => (
             <TabPanel key={method.id} value={method.id} className="sw-install-panel">
+              {method.badge ? <p className="sw-install-badge">{method.badge}</p> : null}
               <InputCopy value={method.command} label={`${method.label} install command`} />
             </TabPanel>
           ))}
