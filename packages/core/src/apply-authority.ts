@@ -87,6 +87,7 @@ let detectedBootId: string | undefined;
 const WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 const WINDOWS_POWERSHELL = `${WINDOWS_SYSTEM_ROOT}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 const WINDOWS_SYSTEM32 = `${WINDOWS_SYSTEM_ROOT}\\System32`;
+const WINDOWS_WHOAMI = `${WINDOWS_SYSTEM32}\\whoami.exe`;
 
 /** System executable invocation for platforms where Node cannot use bun:ffi.
  * Never resolve through PATH or the caller's cwd, never inherit a target-tree
@@ -559,8 +560,10 @@ function windowsAccountHomeFfi(): string | undefined {
       const length = new Uint32Array([capacity]);
       if (!windowsUserEnvSymbols.GetUserProfileDirectoryW(tokenHandle, path, length))
         return undefined;
-      const characters = length[0] ?? 0;
+      let characters = length[0] ?? 0;
       if (characters === 0 || characters > capacity) return undefined;
+      // GetUserProfileDirectoryW includes the terminating NUL in lpcchSize.
+      if (path[(characters - 1) * 2] === 0 && path[(characters - 1) * 2 + 1] === 0) characters -= 1;
       const value = Buffer.from(path.buffer, 0, characters * 2).toString("utf16le");
       return value && isAbsolute(value) ? value : undefined;
     } finally {
@@ -673,6 +676,10 @@ function accountHomeDir(): string {
 
 function windowsAccountName(): string {
   if (detectedWindowsAccountName) return detectedWindowsAccountName;
+  try {
+    const value = execSystemFile(WINDOWS_WHOAMI, [], 1000).trim();
+    if (value && !value.includes("\u0000")) return (detectedWindowsAccountName = value);
+  } catch {}
   try {
     const value = execSystemFile(
       WINDOWS_POWERSHELL,
