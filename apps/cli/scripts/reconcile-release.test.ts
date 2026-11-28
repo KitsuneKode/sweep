@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,14 @@ import {
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
+
+if (process.platform === "win32") setDefaultTimeout(20_000);
+
+const RM_RETRY_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
+
+function removeTree(path: string): void {
+  rmSync(path, RM_RETRY_OPTIONS);
+}
 
 const BASE_INPUT = {
   repository: CANONICAL_REPOSITORY,
@@ -66,6 +74,11 @@ function createTempReleaseRepo(): {
   mkdirSync(worktree, { recursive: true });
   git(bareRemote, ["init", "--bare", "--initial-branch=main"]);
   git(worktree, ["init", "--initial-branch=main"]);
+  for (const dir of [bareRemote, worktree]) {
+    git(dir, ["config", "core.fsmonitor", "false"]);
+    git(dir, ["config", "gc.auto", "0"]);
+    git(dir, ["config", "maintenance.auto", "false"]);
+  }
   git(worktree, ["remote", "add", "origin", bareRemote]);
   mkdirSync(join(worktree, "apps/cli"), { recursive: true });
   mkdirSync(join(worktree, ".github/workflows"), { recursive: true });
@@ -326,7 +339,7 @@ describe("reconcile-release", () => {
         },
       ]);
     } finally {
-      rmSync(repo.root, { recursive: true, force: true });
+      removeTree(repo.root);
     }
   });
 
@@ -385,7 +398,7 @@ describe("reconcile-release", () => {
         },
       ]);
     } finally {
-      rmSync(repo.root, { recursive: true, force: true });
+      removeTree(repo.root);
     }
   });
 
@@ -429,7 +442,7 @@ describe("reconcile-release", () => {
         expect(plan.reason).toContain("canonical main");
       }
     } finally {
-      rmSync(repo.root, { recursive: true, force: true });
+      removeTree(repo.root);
     }
   });
 
@@ -473,7 +486,7 @@ describe("reconcile-release", () => {
       // Must not have created the v0.5.4 tag.
       expect(() => git(repo.worktree, ["rev-parse", "--verify", "refs/tags/v0.5.4"])).toThrow();
     } finally {
-      rmSync(repo.root, { recursive: true, force: true });
+      removeTree(repo.root);
     }
   });
 
