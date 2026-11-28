@@ -1,4 +1,4 @@
-import { bold, fg, t } from "@opentui/core";
+import { bold, fg, t, type StyledText } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { formatBytes } from "@kitsunekode/sweep-display";
 import { StackBar } from "./Meter.js";
@@ -74,20 +74,42 @@ function costLegend(shares: readonly ConfirmCostShare[], tokens: ThemeTokens, wi
   const colors = costColors(tokens);
   const iconMode = resolveIconMode();
   const isNoColor = Boolean(process.env.NO_COLOR);
-  let out = t``;
-  shares.forEach((share, index) => {
+  const entries = shares.map((share) => {
     const label = share.cost === "unknown" ? "custom" : share.cost;
     const glyph = categoryGlyph(share.cost, iconMode, isNoColor);
-    const part = t`${index > 0 ? "   " : ""}${fg(colors[share.cost])(glyph)} ${fg(tokens.text)(
-      label,
-    )} ${fg(tokens.textSecondary)(formatBytes(share.bytes))}${fg(tokens.textDim)(
-      `\u00a0(${share.how})`,
-    )}`;
-    out = concatStyled(out, part);
+    const bytes = formatBytes(share.bytes);
+    const plain = `${glyph} ${label} ${bytes} (${share.how})`;
+    const text = t`${fg(colors[share.cost])(glyph)} ${fg(tokens.text)(label)} ${fg(
+      tokens.textSecondary,
+    )(bytes)}${fg(tokens.textDim)(` (${share.how})`)}`;
+    return { plain, text };
   });
-  // The rebuild explanation is trust copy: wrap whole words rather than letting
-  // the terminal slice the middle of `npm install` or a size.
-  return <text content={out} wrapMode="word" width={Math.max(1, width)} />;
+
+  // Rebuild explanations are trust copy. Wrap at whole category boundaries so a
+  // line can never end with an orphan `(` or split `npm install` from its size.
+  const lines: StyledText[] = [];
+  let line: StyledText = t``;
+  let used = 0;
+  for (const entry of entries) {
+    const entryWidth = cellWidth(entry.plain);
+    const gap = used > 0 ? 3 : 0;
+    if (used > 0 && used + gap + entryWidth > width) {
+      lines.push(line);
+      line = t``;
+      used = 0;
+    }
+    line = concatStyled(line, used > 0 ? t`   ` : t``, entry.text);
+    used += (used > 0 ? 3 : 0) + entryWidth;
+  }
+  if (used > 0) lines.push(line);
+
+  return (
+    <>
+      {lines.map((content, index) => (
+        <text key={index} content={content} wrapMode="none" width={Math.max(1, width)} />
+      ))}
+    </>
+  );
 }
 
 function SampleRow({
