@@ -31,6 +31,14 @@ for (const path of pagePaths) {
   const html = await readFile(resolve(client, `.${path}`, "index.html"), "utf8");
   assert.match(html, /<h1[\s>]/, `${path}: prerendered heading is missing`);
   assert.match(html, /name="description"/, `${path}: description is missing`);
+  assert.match(html, /property="og:locale" content="en_US"/, `${path}: og locale is missing`);
+  assert.match(html, /name="twitter:title"/, `${path}: twitter title is missing`);
+  assert.match(html, /name="twitter:description"/, `${path}: twitter description is missing`);
+  assert.match(
+    html,
+    /<link rel="alternate" type="text\/plain" href="\/llms\.txt"/,
+    `${path}: llms.txt alternate link is missing`,
+  );
   assert.match(
     html,
     /<title>[^<]*\bSweep\b[^<]*<\/title>/,
@@ -67,7 +75,11 @@ assert.equal(robots.status, 200);
 assert((await robots.text()).includes(preview ? "Disallow: /\n" : "Sitemap:"));
 const sitemap = await app.fetch(new Request("http://localhost/sitemap.xml"));
 assert.equal(sitemap.status, preview ? 404 : 200);
-if (!preview) assert.equal(((await sitemap.text()).match(/<loc>/g) ?? []).length, pagePaths.length);
+if (!preview) {
+  const xml = await sitemap.text();
+  assert.equal((xml.match(/<loc>/g) ?? []).length, pagePaths.length);
+  assert.equal((xml.match(/<lastmod>/g) ?? []).length, pagePaths.length);
+}
 const benchmark = await app.fetch(new Request("http://localhost/benchmark-results.json"));
 assert.equal(benchmark.status, 200);
 assert.equal(benchmark.headers.get("X-Content-Type-Options"), "nosniff");
