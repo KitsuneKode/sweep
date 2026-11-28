@@ -999,6 +999,11 @@ export async function applyPlanViaRust(
         .filter((outcome) => outcome.status === "deleted")
         .map((outcome) => outcome.candidateId),
     );
+    const failedOperations = new Set(
+      report.outcomes
+        .filter((outcome) => outcome.status === "failed" && outcome.coveredBy === undefined)
+        .map((outcome) => outcome.candidateId),
+    );
     const candidatesById = new Map(plan.candidates.map((candidate) => [candidate.id, candidate]));
     const estimatedRemoved = [...deleted].reduce(
       (sum, id) => sum + (candidatesById.get(id)?.estimatedBytes ?? 0),
@@ -1014,14 +1019,19 @@ export async function applyPlanViaRust(
       [...ids].some((id) => !selected.has(id)) ||
       report.deletedCount !== deleted.size ||
       report.failedCount !== report.failedPaths.length ||
-      report.outcomes.filter((outcome) => outcome.status === "failed").length !==
-        report.failedCount ||
+      // A failed outcome naming `coveredBy` sat inside that failed recursive
+      // operation; only the operation itself carries a failure path.
+      report.outcomes.filter(
+        (outcome) => outcome.status === "failed" && outcome.coveredBy === undefined,
+      ).length !== report.failedCount ||
       deleted.size !== progress.size ||
       [...deleted].some((id) => !progress.has(id)) ||
       report.outcomes.some((outcome) =>
         outcome.status === "covered"
           ? !outcome.coveredBy || !deleted.has(outcome.coveredBy)
-          : outcome.coveredBy !== undefined,
+          : outcome.status === "failed"
+            ? outcome.coveredBy !== undefined && !failedOperations.has(outcome.coveredBy)
+            : outcome.coveredBy !== undefined,
       )
     ) {
       throw new PlanValidationError("Inconsistent apply outcome partition");

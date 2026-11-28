@@ -26,6 +26,7 @@ import {
   type ScanToPlanOptions,
 } from "@kitsunekode/sweep-core/engine";
 import {
+  ApplyOutcomeUnknownError,
   GuardrailError,
   assertSafeCwd,
   assertSizeLimit,
@@ -862,13 +863,11 @@ export async function executePlanDeletion(
       effectiveEngine,
       applyOptions,
     );
-    noteApplyReportTrusted();
+    let journalError: unknown;
     try {
       session.finish(report);
     } catch (error) {
-      warnConfig(
-        `Apply finished but its journal could not be committed: ${session.journalPath}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      journalError = error;
     }
     // Best-effort - a stats write must never fail an apply.
     appendHistory({
@@ -881,6 +880,14 @@ export async function executePlanDeletion(
       interrupted: interrupted || controller.signal.aborted,
       ...(trashDir ? { trashDir } : {}),
     });
+    if (journalError !== undefined) {
+      // The backend ran but its receipt is not durable: the outcome is not
+      // established. The session keeps the apply lock; never report success.
+      throw new ApplyOutcomeUnknownError(
+        `Apply ran, but its journal receipt could not be committed (${journalError instanceof Error ? journalError.message : String(journalError)}). The backend reported ${report.deletedCount} removed and ${report.failedCount} failed; that report is not durable. Inspect the tree and \`sweep recover --journal ${session.journalPath}\`. The apply lock stays held.`,
+      );
+    }
+    noteApplyReportTrusted();
     return {
       report,
       cleanResult,

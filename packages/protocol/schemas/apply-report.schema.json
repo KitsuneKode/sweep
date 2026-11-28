@@ -81,6 +81,9 @@
           },
           "destination": {
             "type": "string"
+          },
+          "durable": {
+            "const": false
           }
         }
       }

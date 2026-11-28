@@ -167,6 +167,10 @@ export interface PathFailure {
 export interface TrashMove {
   path: string;
   destination: string;
+  /** `false` when the rename happened but its directories could not be synced
+   * (or were replaced first): the payload is at `destination`, but the move
+   * may not survive a power loss. Its outcome is `failed`, never `deleted`. */
+  durable?: false;
 }
 
 export interface CleanResult {
@@ -512,6 +516,9 @@ export interface ScanPlan {
 export interface ApplyOutcome {
   candidateId: string;
   status: "deleted" | "failed" | "covered" | "unattempted";
+  /** With `covered`: the completed selection whose removal contained this one.
+   * With `failed`: the failed recursive removal this selection sat inside; it
+   * may be partially or fully removed and carries no failure path of its own. */
   coveredBy?: string;
 }
 

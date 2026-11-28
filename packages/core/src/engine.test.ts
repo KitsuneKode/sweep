@@ -1,4 +1,15 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
+import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +24,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { applyPlan, applyPlanWithBackend, scanToPlan } from "./engine.js";
 import {
   isRustEngineAvailable,
@@ -25,6 +36,7 @@ import { DEFAULT_SELECTION_POLICY } from "@kitsunekode/sweep-protocol";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadPlan } from "./plan.js";
 import { readFilesystemIdentity } from "./filesystem-identity.js";
+import { beginApplySession, recoverApplyJournal } from "./apply-session.js";
 import { cleanupSeededFixtures, seedScenario } from "@kitsunekode/sweep-test-fixtures";
 
 // Fake engines in this file are `#!` scripts, which need the development opt-in.
@@ -217,6 +229,228 @@ for (const backend of ["js", "rust"] as const) {
     },
   );
 }
+
+async function nestedPlan(childParts: string[]) {
+  const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+  const parent = plan.candidates.find((c) => c.name === "node_modules")!;
+  const child = {
+    ...parent,
+    id: "cand_nested",
+    path: dir(...childParts),
+    identity: readFilesystemIdentity(dir(...childParts)),
+    name: childParts.at(-1)!,
+  };
+  return {
+    parent,
+    plan: {
+      ...plan,
+      candidates: [...plan.candidates, child],
+      selectedCandidateIds: [parent.id, "cand_nested"],
+    },
+  };
+}
+
+// Codex #3: a nested selection deduped under a recursive removal that failed
+// part-way may already be gone. It is failed inside that operation, never
+// "unattempted", in both engines.
+for (const backend of ["js", "rust"] as const) {
+  test.skipIf(
+    process.platform === "win32" ||
+      process.getuid?.() === 0 ||
+      (backend === "rust" && !NATIVE_AVAILABLE),
+  )(
+    `${backend}: a selection inside a failed recursive removal is failed, never unattempted`,
+    async () => {
+      mkdirSync(dir("node_modules", "nested", "inner"), { recursive: true });
+      mkdirSync(dir("node_modules", "locked"));
+      writeFileSync(dir("node_modules", "locked", "pinned"), "x");
+      const { plan, parent } = await nestedPlan(["node_modules", "nested"]);
+      chmodSync(dir("node_modules", "locked"), 0o500);
+      let applied;
+      try {
+        applied = await applyPlanWithBackend(plan, backend);
+      } finally {
+        chmodSync(dir("node_modules", "locked"), 0o700);
+      }
+      expect(applied.report.outcomes).toEqual([
+        { candidateId: parent.id, status: "failed" },
+        { candidateId: "cand_nested", status: "failed", coveredBy: parent.id },
+      ]);
+      expect(applied.report.failedCount).toBe(1);
+      expect(existsSync(dir("node_modules", "locked", "pinned"))).toBe(true);
+    },
+  );
+}
+
+test("js: a covered child moved out after validation is journaled covered, never removed", async () => {
+  mkdirSync(dir("node_modules", "pkg"), { recursive: true });
+  writeFileSync(dir("node_modules", "pkg", "survivor"), "data");
+  const { plan, parent } = await nestedPlan(["node_modules", "pkg"]);
+  const previousConfig = process.env.SWEEP_CONFIG_DIR;
+  process.env.SWEEP_CONFIG_DIR = dir("config");
+  try {
+    const session = beginApplySession(plan, "js");
+    let moved = false;
+    const applied = await applyPlan(plan, {
+      onBegin: () => {
+        if (moved) return;
+        moved = true;
+        renameSync(dir("node_modules", "pkg"), dir("moved-pkg"));
+      },
+    });
+    session.finish(applied.report);
+    session.close();
+    expect(applied.report.outcomes![1]).toEqual({
+      candidateId: "cand_nested",
+      status: "covered",
+      coveredBy: parent.id,
+    });
+    const recovered = recoverApplyJournal(session.journalPath);
+    expect(recovered.complete).toBe(true);
+    expect(recovered.candidates[1]).toMatchObject({ status: "covered", coveredBy: parent.id });
+    expect(readFileSync(dir("moved-pkg", "survivor"), "utf8")).toBe("data");
+  } finally {
+    if (previousConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
+    else process.env.SWEEP_CONFIG_DIR = previousConfig;
+  }
+});
+
+// Codex #4: a removal is reported only once its parent directory is synced.
+test.skipIf(process.platform === "win32")(
+  "js: a removal whose parent directory cannot be synced is reported failed",
+  async () => {
+    mkdirSync(dir("node_modules", "pkg"), { recursive: true });
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const realOpen = fsPromises.open;
+    const synced: string[] = [];
+    const openSpy = spyOn(fsPromises, "open").mockImplementation((async (
+      path: Parameters<typeof fsPromises.open>[0],
+      flags?: Parameters<typeof fsPromises.open>[1],
+    ) => {
+      const handle = await realOpen(path, flags);
+      if (String(path) !== tmpDir) return handle;
+      return {
+        stat: (options?: { bigint?: boolean }) => handle.stat(options as { bigint: true }),
+        sync: async () => {
+          synced.push(String(path));
+          throw Object.assign(new Error("EIO: injected"), { code: "EIO" });
+        },
+        close: () => handle.close(),
+      };
+    }) as unknown as typeof fsPromises.open);
+    let applied;
+    try {
+      applied = await applyPlan(plan);
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(synced).toEqual([tmpDir]);
+    expect(applied.report.deletedCount).toBe(0);
+    expect(applied.report.outcomes).toEqual([
+      { candidateId: plan.selectedCandidateIds[0]!, status: "failed" },
+    ]);
+    expect(applied.report.failedPaths[0]!.error).toContain("could not be synced");
+  },
+);
+
+// Final review blocker 3: the synced directory must be the one the removal
+// changed. A parent moved away and replaced by a new directory under the same
+// name after the removal is never certified.
+test.skipIf(process.platform === "win32")(
+  "js: a parent replaced before its sync fails the removal instead of certifying it",
+  async () => {
+    mkdirSync(dir("sub", "node_modules", "pkg"), { recursive: true });
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const parent = dir("sub");
+    const realStat = fs.statSync;
+    let parentStats = 0;
+    const statSpy = spyOn(fs, "statSync").mockImplementation(((
+      ...args: Parameters<typeof fs.statSync>
+    ) => {
+      // 1st: pinning before the removal. 2nd: the check before the sync.
+      if (String(args[0]) === parent && ++parentStats === 2) {
+        renameSync(parent, dir("sub-moved"));
+        mkdirSync(parent);
+      }
+      return realStat(...args);
+    }) as typeof fs.statSync);
+    let applied;
+    try {
+      applied = await applyPlan(plan);
+    } finally {
+      statSpy.mockRestore();
+    }
+    expect(parentStats).toBe(2);
+    expect(existsSync(dir("sub-moved", "node_modules"))).toBe(false);
+    expect(applied.report.deletedCount).toBe(0);
+    expect(applied.report.outcomes).toEqual([
+      { candidateId: plan.selectedCandidateIds[0]!, status: "failed" },
+    ]);
+    expect(applied.report.failedPaths[0]!.error).toContain(
+      "was replaced before it could be synced",
+    );
+  },
+);
+
+// Final review blocker 4: a trash rename that happened keeps its destination
+// even when the directory sync after it fails, and never journals as clean.
+test.skipIf(process.platform === "win32")(
+  "js: a trash move whose sync fails keeps its destination as unknown, never a clean receipt",
+  async () => {
+    mkdirSync(dir("node_modules", "pkg"), { recursive: true });
+    writeFileSync(dir("node_modules", "pkg", "payload"), "keep me");
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const candidate = plan.candidates.find((c) => c.name === "node_modules")!;
+    plan.selectedCandidateIds = [candidate.id];
+    const trashDir = dir(".sweep-trash-test");
+    mkdirSync(trashDir, { mode: 0o700 });
+    const previousConfig = process.env.SWEEP_CONFIG_DIR;
+    process.env.SWEEP_CONFIG_DIR = join(dirname(tmpDir), `${basename(tmpDir)}-config`);
+    const realOpen = fsPromises.open;
+    const openSpy = spyOn(fsPromises, "open").mockImplementation((async (
+      path: Parameters<typeof fsPromises.open>[0],
+      flags?: Parameters<typeof fsPromises.open>[1],
+    ) => {
+      const handle = await realOpen(path, flags);
+      if (String(path) !== tmpDir) return handle;
+      return {
+        stat: (options?: { bigint?: boolean }) => handle.stat(options as { bigint: true }),
+        sync: async () => {
+          throw Object.assign(new Error("EIO: injected"), { code: "EIO" });
+        },
+        close: () => handle.close(),
+      };
+    }) as unknown as typeof fsPromises.open);
+    try {
+      const session = beginApplySession(plan, "js", trashDir);
+      let applied;
+      try {
+        applied = await applyPlan(plan, { trashDir, trashRoot: tmpDir });
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(existsSync(candidate.path)).toBe(false);
+      const [move] = applied.report.trashMoves!;
+      expect(move).toMatchObject({ path: candidate.path, durable: false });
+      expect(readFileSync(join(move!.destination, "pkg", "payload"), "utf8")).toBe("keep me");
+      expect(applied.report.outcomes).toEqual([{ candidateId: candidate.id, status: "failed" }]);
+      expect(applied.report.failedPaths[0]!.error).toContain(move!.destination);
+      session.finish(applied.report);
+      session.close();
+      const recovered = recoverApplyJournal(session.journalPath);
+      expect(recovered).toMatchObject({ complete: true, uncertain: 1 });
+      expect(recovered.candidates[0]!.status).toBe("unknown");
+      expect(recovered.trashMoves).toEqual([
+        { path: candidate.path, destination: move!.destination, durable: false },
+      ]);
+    } finally {
+      openSpy.mockRestore();
+      rmSync(process.env.SWEEP_CONFIG_DIR!, { recursive: true, force: true });
+      if (previousConfig === undefined) delete process.env.SWEEP_CONFIG_DIR;
+      else process.env.SWEEP_CONFIG_DIR = previousConfig;
+    }
+  },
+);
 
 describe("core engine", () => {
   for (const backend of ["js", "rust"] as const) {

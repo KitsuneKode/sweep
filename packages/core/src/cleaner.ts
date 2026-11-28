@@ -1,5 +1,6 @@
 import {
   closeSync,
+  constants,
   lstatSync,
   mkdirSync,
   openSync,
@@ -8,7 +9,7 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { rename, rm, rmdir, unlink } from "node:fs/promises";
+import { open, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type {
   CleanResult,
@@ -28,6 +29,94 @@ import {
 } from "./guardrails.js";
 
 const DELETE_CONCURRENCY = 4;
+
+type DirectoryHandle = Awaited<ReturnType<typeof open>>;
+
+/** A directory opened and identified before a mutation inside it. */
+interface PinnedDirectory {
+  path: string;
+  handle: DirectoryHandle;
+  dev: bigint;
+  ino: bigint;
+}
+
+/**
+ * Open and identify each directory a mutation will change, before it runs.
+ * The mutation is reported only after `syncPinned` flushes these exact
+ * inodes: without that a power loss can roll back an unlink or rename while
+ * the apply journal receipt, fsynced later, survives and certifies it.
+ * Windows cannot open a directory through Node's POSIX API and skips this;
+ * on macOS Bun's fsync is a plain fsync, not F_FULLFSYNC (documented residual).
+ */
+async function pinDirectories(paths: Iterable<string>): Promise<PinnedDirectory[]> {
+  if (process.platform === "win32") return [];
+  const pins: PinnedDirectory[] = [];
+  try {
+    for (const path of new Set(paths)) {
+      // Follows a symlinked ancestor: the resolved directory holds the entry.
+      const handle = await open(path, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
+      try {
+        const pinned = await handle.stat({ bigint: true });
+        const named = statSync(path, { bigint: true });
+        if (pinned.dev !== named.dev || pinned.ino !== named.ino)
+          throw Object.assign(new Error(`${path} changed while it was being pinned`), {
+            code: "EDIRCHANGED",
+          });
+        pins.push({ path, handle, dev: pinned.dev, ino: pinned.ino });
+      } catch (error) {
+        await handle.close();
+        throw error;
+      }
+    }
+    return pins;
+  } catch (error) {
+    await releasePins(pins);
+    throw error;
+  }
+}
+
+/** Sync exactly the pinned directories. A path that no longer names its
+ * pinned inode means the mutated directory was moved or replaced: the
+ * change's durability is unknown, so it is never reported as done. */
+async function syncPinned(pins: PinnedDirectory[]): Promise<void> {
+  for (const pin of pins) {
+    let named;
+    try {
+      named = statSync(pin.path, { bigint: true });
+    } catch {
+      named = undefined;
+    }
+    if (!named || named.dev !== pin.dev || named.ino !== pin.ino)
+      throw Object.assign(
+        new Error(
+          `mutation completed, but ${pin.path} was replaced before it could be synced; its durability is unknown`,
+        ),
+        { code: "EDIRCHANGED" },
+      );
+    try {
+      await pin.handle.sync();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "EIO";
+      throw Object.assign(
+        new Error(
+          `mutation completed, but ${pin.path} could not be synced (${code}); it may not survive a power loss`,
+        ),
+        { code },
+      );
+    }
+  }
+}
+
+async function releasePins(pins: PinnedDirectory[]): Promise<void> {
+  for (const pin of pins.splice(0)) {
+    try {
+      await pin.handle.close();
+    } catch {
+      /* Closing a read-only directory handle changes nothing on disk. */
+    }
+  }
+}
+
 const CASE_FOLD_PATHS = process.platform === "darwin" || process.platform === "win32";
 
 export interface CleanOptions {
@@ -170,7 +259,7 @@ async function moveToTrash(
   trashDir: string,
   trashRoot: string,
   trashPin: TrashRootPin | undefined,
-): Promise<string> {
+): Promise<{ destination: string; syncError?: Error }> {
   const rel = relative(trashRoot, entry.path);
   // `..foo` is a legal directory name - only an actual `..` first segment
   // means escape, not a leading-dots spelling.
@@ -192,40 +281,61 @@ async function moveToTrash(
     // recursive mkdir: a symlink planted inside the trash layout would
     // otherwise redirect both the mkdir AND the rename outside the trash
     // root. Each existing segment must be a real directory.
-    ensureTrashParent(trashDir, dirname(destination), trashPin);
-    if (process.platform === "win32") {
+    const created = ensureTrashParent(trashDir, dirname(destination), trashPin);
+    // Both ends of the rename, plus the parent of every directory this move
+    // created, are pinned now and synced after it.
+    const pins =
+      process.platform === "win32"
+        ? []
+        : await pinDirectories([
+            dirname(entry.path),
+            dirname(destination),
+            ...created.map((dir) => dirname(dir)),
+          ]);
+    try {
+      if (process.platform === "win32") {
+        try {
+          await moveIntoTrashSlot(entry.path, destination);
+          return { destination: join(destination, "payload") };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+          throw error;
+        }
+      }
       try {
-        await moveIntoTrashSlot(entry.path, destination);
-        return join(destination, "payload");
+        if (wantDirSlot) {
+          mkdirSync(destination);
+        } else {
+          closeSync(openSync(destination, "wx"));
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
         throw error;
       }
-    }
-    try {
-      if (wantDirSlot) {
-        mkdirSync(destination);
-      } else {
-        closeSync(openSync(destination, "wx"));
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
-      throw error;
-    }
-    try {
-      // The placeholder is consumed by the rename - the destination path now
-      // holds the real entry. A failed rename removes the claim so the slot
-      // doesn't leak.
-      await rename(entry.path, destination);
-      return destination;
-    } catch (error) {
       try {
-        if (wantDirSlot) rmdirSync(destination);
-        else unlinkSync(destination);
-      } catch {
-        // Best effort: a stray empty placeholder is litter, not data loss.
+        // The placeholder is consumed by the rename - the destination path now
+        // holds the real entry. A failed rename removes the claim so the slot
+        // doesn't leak.
+        await rename(entry.path, destination);
+      } catch (error) {
+        try {
+          if (wantDirSlot) rmdirSync(destination);
+          else unlinkSync(destination);
+        } catch {
+          // Best effort: a stray empty placeholder is litter, not data loss.
+        }
+        throw error;
       }
-      throw error;
+      // The payload is in the trash now. A sync failure must not lose where it
+      // went: the caller records the destination as non-durable evidence.
+      try {
+        await syncPinned(pins);
+        return { destination };
+      } catch (error) {
+        return { destination, syncError: error as Error };
+      }
+    } finally {
+      await releasePins(pins);
     }
   }
   throw new Error(`no free trash slot under ${trashDir} for ${entry.path}`);
@@ -240,7 +350,7 @@ function ensureTrashParent(
   trashDir: string,
   parent: string,
   trashPin: TrashRootPin | undefined,
-): void {
+): string[] {
   // The pin check rides along: a trashDir swapped to a symlink mid-apply
   // re-resolves somewhere else and the comparison fails closed.
   if (trashPin === undefined || realpathSync(trashDir) !== trashPin.path) {
@@ -255,6 +365,7 @@ function ensureTrashParent(
     throw new Error(`trash parent escapes ${trashDir}`);
   }
   let cursor = trashDir;
+  const created: string[] = [];
   for (const segment of relParent.split(sep).filter(Boolean)) {
     cursor = join(cursor, segment);
     try {
@@ -268,15 +379,21 @@ function ensureTrashParent(
     }
     try {
       mkdirSync(cursor);
+      created.push(cursor);
     } catch (mkdirError) {
       // A racing creator is fine if what landed is a real directory.
       if ((mkdirError as NodeJS.ErrnoException).code === "EEXIST") {
         const stat = lstatSync(cursor);
-        if (stat.isDirectory() && !stat.isSymbolicLink()) continue;
+        if (stat.isDirectory() && !stat.isSymbolicLink()) {
+          // Its creator may not have synced it yet.
+          created.push(cursor);
+          continue;
+        }
       }
       throw mkdirError;
     }
   }
+  return created;
 }
 
 /**
@@ -370,6 +487,18 @@ export async function clean(
     }
   }
 
+  // The trash root's own directory entry (made by the caller or above) must
+  // be durable before any move into it is reported.
+  let trashRootSync: Promise<void> | undefined;
+  const syncTrashRootParent = async (trashDir: string) => {
+    const pins = await pinDirectories([dirname(trashDir)]);
+    try {
+      await syncPinned(pins);
+    } finally {
+      await releasePins(pins);
+    }
+  };
+
   const deduplicated = deduplicateNestedEntries(entries);
 
   await mapPool(
@@ -377,6 +506,7 @@ export async function clean(
     DELETE_CONCURRENCY,
     async (entry, index) => {
       let succeeded = false;
+      let parentPins: PinnedDirectory[] = [];
       try {
         // Re-lstat before touching anything: an entry that vanished since
         // validation must report "missing" (rm force:true never complains),
@@ -479,47 +609,65 @@ export async function clean(
               { code: "EOUTSIDE" },
             );
           }
-          const destination = await moveToTrash(
-            entry,
-            options.trashDir,
-            options.trashRoot,
-            trashPin,
-          );
-          trashMoves.push({ path: entry.path, destination });
-        } else if (
-          entry.isSymlink ||
-          (process.platform === "win32" && isReparsePointOrSymlink(entry.path))
-        ) {
-          try {
-            await unlink(entry.path);
-          } catch (err) {
-            // Windows refuses unlink on dir symlinks/junctions; rmdir removes
-            // the link itself. Re-verify the leaf is still a reparse point
-            // first - a swap to a real dir must not be removed by the
-            // fallback. On POSIX unlink errors propagate with their real code.
-            if (process.platform !== "win32" || !isReparsePointOrSymlink(entry.path)) {
-              throw err;
+          const moved = await moveToTrash(entry, options.trashDir, options.trashRoot, trashPin);
+          let syncError = moved.syncError;
+          if (!syncError) {
+            try {
+              trashRootSync ??= syncTrashRootParent(options.trashDir);
+              await trashRootSync;
+            } catch (error) {
+              syncError = error as Error;
             }
-            await rmdir(entry.path);
           }
-        } else if (nowType === "file") {
-          // unlink, not rm: a file swapped for a populated directory in the
-          // check->act gap must fail EISDIR rather than recurse into content
-          // the scan never saw.
-          await unlink(entry.path);
+          if (syncError) {
+            // Moved, but not durably: keep the destination as evidence and
+            // report the entry failed, never a clean move or a silent loss.
+            trashMoves.push({ path: entry.path, destination: moved.destination, durable: false });
+            throw Object.assign(
+              new Error(`moved to ${moved.destination}, but ${syncError.message}`),
+              { code: (syncError as NodeJS.ErrnoException).code ?? "EIO" },
+            );
+          }
+          trashMoves.push({ path: entry.path, destination: moved.destination });
         } else {
-          // force stays OFF: swallowing ENOENT would paint a renamed-away
-          // entry as deleted while its data lives elsewhere, and a swapped-in
-          // replacement as removed. A top-level miss is an honest failure.
-          await rm(entry.path, { recursive: true });
-          // A path that still exists after a successful rm is an anomaly
-          // (recreated mid-delete or exotic fs semantics) - report it,
-          // don't claim it.
-          if (pathExists(entry.path)) {
-            throw Object.assign(new Error(`path still exists after delete`), {
-              code: "EBUSY",
-            });
+          // Pin the parent before the mutation; it is synced afterwards.
+          parentPins = await pinDirectories([dirname(entry.path)]);
+          if (
+            entry.isSymlink ||
+            (process.platform === "win32" && isReparsePointOrSymlink(entry.path))
+          ) {
+            try {
+              await unlink(entry.path);
+            } catch (err) {
+              // Windows refuses unlink on dir symlinks/junctions; rmdir removes
+              // the link itself. Re-verify the leaf is still a reparse point
+              // first - a swap to a real dir must not be removed by the
+              // fallback. On POSIX unlink errors propagate with their real code.
+              if (process.platform !== "win32" || !isReparsePointOrSymlink(entry.path)) {
+                throw err;
+              }
+              await rmdir(entry.path);
+            }
+          } else if (nowType === "file") {
+            // unlink, not rm: a file swapped for a populated directory in the
+            // check->act gap must fail EISDIR rather than recurse into content
+            // the scan never saw.
+            await unlink(entry.path);
+          } else {
+            // force stays OFF: swallowing ENOENT would paint a renamed-away
+            // entry as deleted while its data lives elsewhere, and a swapped-in
+            // replacement as removed. A top-level miss is an honest failure.
+            await rm(entry.path, { recursive: true });
+            // A path that still exists after a successful rm is an anomaly
+            // (recreated mid-delete or exotic fs semantics) - report it,
+            // don't claim it.
+            if (pathExists(entry.path)) {
+              throw Object.assign(new Error(`path still exists after delete`), {
+                code: "EBUSY",
+              });
+            }
           }
+          await syncPinned(parentPins);
         }
         succeeded = true;
         deleted.push(entry);
@@ -532,6 +680,8 @@ export async function clean(
           error,
         });
       }
+
+      await releasePins(parentPins);
 
       try {
         options.onProgress?.(entry, index, deduplicated.length, succeeded);
