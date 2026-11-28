@@ -129,7 +129,7 @@ test("lock diagnostics report the live owner without releasing or replaying it",
   expect(readApplyLockStatus().held).toBe(false);
   const session = beginApplySession(plan, "js");
   try {
-    const expectedStatus = process.platform === "linux" ? "running" : "unknown";
+    const expectedStatus = "running";
     expect(readApplyLockStatus()).toMatchObject({
       held: true,
       processStatus: expectedStatus,

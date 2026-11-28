@@ -298,9 +298,7 @@ test.skipIf(process.platform === "win32")(
     try {
       const result = removeProvenStaleApplyLocks();
       expect(result.removed).toHaveLength(0);
-      expect(result.kept[0]?.reason).toBe(
-        process.platform === "linux" ? "owner is live" : "owner proof is uncertain",
-      );
+      expect(result.kept[0]?.reason).toBe("owner is live");
     } finally {
       holder.kill("SIGCONT");
       holder.kill("SIGKILL");

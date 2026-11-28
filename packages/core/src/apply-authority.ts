@@ -193,6 +193,45 @@ function processStartTime(pid: number): string | undefined {
   return undefined;
 }
 
+function processExecutable(pid: number): string | undefined {
+  try {
+    if (process.platform === "darwin") {
+      // lsof uses the Darwin process-information interfaces to report the
+      // text image. `ps comm` is only a command name and is not identity proof.
+      const output = execFileSync("lsof", ["-Fn", "-p", String(pid), "-a", "-d", "txt"], {
+        encoding: "utf8",
+        timeout: 1000,
+      });
+      const path = output
+        .split("\n")
+        .find((line) => line.startsWith("n/") || /^n[A-Za-z]:/.test(line))
+        ?.slice(1);
+      if (!path) return undefined;
+      try {
+        return realpathSync(path);
+      } catch {
+        return resolve(path);
+      }
+    }
+    if (process.platform === "win32") {
+      const value = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid}).Path`],
+        { encoding: "utf8", timeout: 1000 },
+      ).trim();
+      if (!value) return undefined;
+      try {
+        return realpathSync(value);
+      } catch {
+        return resolve(value);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function currentExecutable(): string {
   try {
     return realpathSync(process.execPath);
@@ -535,6 +574,20 @@ function proveOwner(owner: ApplyOwnerIdentity): "running" | "not_found" | "unkno
       } catch {
         return "unknown";
       }
+      return "running";
+    }
+    if (process.platform === "darwin" || process.platform === "win32") {
+      // These platforms have no /proc, but both expose a process creation
+      // timestamp and image path through their process-information APIs. The
+      // owner and verification use the same opaque timestamp representation;
+      // exact equality plus the executable image defeats ordinary PID reuse
+      // without ever treating an unprovable process as gone.
+      if (
+        owner.processStartTime === undefined ||
+        processStartTime(owner.pid) !== owner.processStartTime ||
+        processExecutable(owner.pid) !== owner.executable
+      )
+        return "unknown";
       return "running";
     }
     // Without a portable start-time/executable proof, a live pid is only an

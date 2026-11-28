@@ -374,9 +374,11 @@ zero inode identities never match. Disjoint roots are admitted concurrently.
 Every owner record carries a machine identity, boot identity, uid, pid,
 process-start evidence where the platform exposes it, executable path, journal
 path, target identity, and creation time. Linux uses machine-id, boot_id,
-`/proc` start ticks, and executable identity. macOS uses the I/O platform UUID
-and boot time when available; Windows uses the machine GUID and boot time when
-available. A hostname fallback is forensic metadata only and never proves a
+`/proc` start ticks, and executable identity. macOS uses the I/O platform UUID,
+boot time when available, process start time, and the process text-image path;
+Windows uses the machine GUID, boot time when available, process start time,
+and process image path. A live owner is reported only when those start and
+image proofs match; otherwise proof remains uncertain. A hostname fallback is forensic metadata only and never proves a
 shared-filesystem lock is local. Before a native destructive child receives
 input, the host synchronously records its pid, start evidence, and executable
 in the owner record; failure to record kills the child before input.
