@@ -48,6 +48,7 @@ describe("generated completions", () => {
     expect(script).toContain("--plan[sweep option]:file:_files");
     expect(script).toContain("--journal[sweep option]:file:_files");
     expect(script).toContain("--engine[sweep option]:value:(auto js rust)");
+    expect(script).toContain("--metric[sweep option]:value:(allocated apparent)");
     expect(script).toContain("--depth[sweep option]:number:");
   });
 

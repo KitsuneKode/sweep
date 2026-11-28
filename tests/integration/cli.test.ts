@@ -731,8 +731,15 @@ test("schema export provides the complete protocol vocabulary without scanning",
     "scanEvent",
     "scanPlan",
     "shared",
+    "spaceCache",
+    "spaceEvent",
+    "spaceReport",
   ]);
   expect(exported.schemas.scanPlan.$id).toBeDefined();
   expect(exported.schemas.applyReport.properties.outcomes).toBeDefined();
+  expect(exported.schemas.spaceReport.properties.readOnly.const).toBe(true);
+  expect(exported.schemas.spaceReport.properties.actions.maxItems).toBe(0);
+  expect(exported.schemas.spaceEvent.title).toBe("SpaceEvent");
+  expect(exported.schemas.spaceCache.title).toBe("SpaceCacheSnapshot");
   expect(existsSync(dir("test-config"))).toBe(false);
 });

@@ -6,6 +6,9 @@ import {
   SCAN_EVENT_SCHEMA,
   APPLY_REPORT_SCHEMA,
   PROTOCOL_SHARED_SCHEMA,
+  SPACE_CACHE_SCHEMA,
+  SPACE_EVENT_SCHEMA,
+  SPACE_REPORT_SCHEMA,
   sanitizeTerminalText,
 } from "@kitsunekode/sweep-protocol";
 import { writeJson, drainStdout } from "./handlers/shared.js";
@@ -19,6 +22,7 @@ import { handleInit } from "./handlers/init.js";
 import { handleInspect } from "./handlers/inspect.js";
 import { handlePlan } from "./handlers/plan.js";
 import { handleScan } from "./handlers/scan.js";
+import { handleSpace } from "./handlers/space.js";
 import { handleStatus } from "./handlers/status.js";
 import { handleStats } from "./handlers/stats.js";
 import { handleRecover } from "./handlers/recover.js";
@@ -37,6 +41,7 @@ Examples:
   $ sweep --trash                 Move candidates to .sweep-trash-<ts>/ (reversible)
   $ sweep init                    Scan, then write .sweeprc for this project
   $ sweep scan . --json           Emit a machine-readable cleanup plan
+  $ sweep space ~                 Report where disk space goes (read-only)
   $ sweep ui .                    Interactive TUI for monorepo review
   $ sweep doctor --json           Environment + config + dry-scan report
   $ sweep apply --plan plan.json --yes
@@ -217,6 +222,33 @@ export function makeProgram(): Command {
     });
 
   program
+    .command("space")
+    .description("Where your space goes, as a strictly read-only report")
+    .argument("[path]", "Directory or volume to report", "~")
+    .addOption(new Option("--scope <scope>", "Reporting scope").choices(["home", "volume", "path"]))
+    .addOption(
+      new Option("--metric <metric>", "Byte metric emphasized in the report")
+        .choices(["allocated", "apparent"])
+        .default("allocated"),
+    )
+    .option("--json-stream", "Emit NDJSON space lifecycle events", false)
+    .option("--redact", "Serialize only anonymized fields and static templates", false)
+    .option("--no-cache", "Ignore and do not write the aggregate cached snapshot", true)
+    .action(function (this: Command, pathArg: string) {
+      void handleSpace(
+        pathArg,
+        this.optsWithGlobals<
+          CliOptions & {
+            scope?: "home" | "volume" | "path";
+            metric?: "allocated" | "apparent";
+            redact?: boolean;
+            jsonStream?: boolean;
+          }
+        >(),
+      );
+    });
+
+  program
     .command("status")
     .description("What could be freed now: sizes, idle projects, what is protected")
     .argument("[path]", "Directory to scan", ".")
@@ -294,6 +326,9 @@ export function makeProgram(): Command {
             scanPlan: SCAN_PLAN_SCHEMA,
             scanEvent: SCAN_EVENT_SCHEMA,
             applyReport: APPLY_REPORT_SCHEMA,
+            spaceReport: SPACE_REPORT_SCHEMA,
+            spaceEvent: SPACE_EVENT_SCHEMA,
+            spaceCache: SPACE_CACHE_SCHEMA,
             shared: PROTOCOL_SHARED_SCHEMA,
           },
         });

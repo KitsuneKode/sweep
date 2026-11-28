@@ -7,6 +7,10 @@ import {
   PROTOCOL_SHARED_SCHEMA,
   SCAN_EVENT_SCHEMA,
   SCAN_PLAN_SCHEMA,
+  SPACE_CACHE_SCHEMA,
+  SPACE_CATEGORY_IDS,
+  SPACE_EVENT_SCHEMA,
+  SPACE_REPORT_SCHEMA,
   SCAN_EVENT_TYPES,
   type ScanEvent,
   type ScanPlan,
@@ -28,6 +32,26 @@ describe("protocol package", () => {
       "warning",
       "scan_completed",
     ]);
+  });
+
+  test("exports the read-only space report schema and eleven category ids", () => {
+    expect(SPACE_CATEGORY_IDS).toHaveLength(11);
+    expect(new Set(SPACE_CATEGORY_IDS).size).toBe(11);
+    expect(SPACE_REPORT_SCHEMA.title).toBe("SpaceReport");
+    expect(SPACE_REPORT_SCHEMA.properties.readOnly.const).toBe(true);
+    expect(SPACE_REPORT_SCHEMA.properties.actions.maxItems).toBe(0);
+    expect(SPACE_REPORT_SCHEMA.properties.categories.minItems).toBe(11);
+    expect(SPACE_REPORT_SCHEMA.properties.categories.maxItems).toBe(11);
+    expect(SPACE_REPORT_SCHEMA.properties.categories.allOf).toHaveLength(11);
+  });
+
+  test("exports space event and aggregate cache artifacts", () => {
+    expect(SPACE_EVENT_SCHEMA.title).toBe("SpaceEvent");
+    expect(SPACE_EVENT_SCHEMA.oneOf).toHaveLength(4);
+    expect(SPACE_CACHE_SCHEMA.title).toBe("SpaceCacheSnapshot");
+    expect(SPACE_CACHE_SCHEMA.required).toContain("key");
+    expect(SPACE_CACHE_SCHEMA.required).not.toContain("targetDir");
+    expect(JSON.stringify(SPACE_CACHE_SCHEMA)).not.toContain("mountPoint");
   });
 
   test("models a plan as explicit selected candidate ids", () => {

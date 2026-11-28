@@ -22,6 +22,8 @@ const WORD_VALUE_OPTIONS: Record<string, string> = {
   "--max-size-gb": "none",
   "--view": "projects full",
   "--theme": "auto dark light",
+  "--scope": "home volume path",
+  "--metric": "allocated apparent",
 };
 
 /**
