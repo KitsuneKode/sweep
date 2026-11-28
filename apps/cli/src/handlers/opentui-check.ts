@@ -11,7 +11,7 @@ declare const __OPENTUI_REQUIRED_RANGE__: string | undefined;
 declare const __OPENTUI_REQUIRED_EXPORTS__: string[] | undefined;
 
 export const OPENTUI_REQUIRED_RANGE =
-  typeof __OPENTUI_REQUIRED_RANGE__ === "string" ? __OPENTUI_REQUIRED_RANGE__ : "^0.6.8";
+  typeof __OPENTUI_REQUIRED_RANGE__ === "string" ? __OPENTUI_REQUIRED_RANGE__ : "^0.9.9";
 
 export const OPENTUI_REQUIRED_EXPORTS: readonly string[] = Array.isArray(
   typeof __OPENTUI_REQUIRED_EXPORTS__ !== "undefined" ? __OPENTUI_REQUIRED_EXPORTS__ : undefined,
