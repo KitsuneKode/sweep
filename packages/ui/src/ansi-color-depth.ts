@@ -302,89 +302,182 @@ function rewriteSgr(params: string, depth: ColorDepth, state: SgrState): string 
 
 const MAX_PENDING_CSI_BYTES = 256;
 
+const ESC = 0x1b;
+const BEL = 0x07;
+const CAN = 0x18;
+const SUB = 0x1a;
+const CSI_INTRODUCER = 0x5b; // '['
+const ST_FINAL = 0x5c; // backslash: ESC + backslash is ST
+const SGR_FINAL = 0x6d; // 'm'
+const OSC_INTRODUCER = 0x5d; // ']'
+/** DCS `P`, SOS `X`, PM `^`, APC `_`: payloads end only at ST (ESC + backslash). */
+const STRING_INTRODUCERS = new Set([0x50, 0x58, 0x5e, 0x5f]);
+
+/**
+ * Parser position between chunks. Only `esc` and `csi` hold bytes back;
+ * everything else is copied through as it arrives, so an unbounded APC
+ * payload (a Kitty graphics frame) is never buffered.
+ */
+type ScanMode = "ground" | "esc" | "csi" | "csi-pass" | "string" | "string-esc";
+
 export interface AnsiColorDepthTransformer {
+  /**
+   * Rewrite colour SGR to the target depth. Every other byte - text, invalid
+   * UTF-8, cursor and mode CSI, and whole OSC/DCS/APC/PM/SOS strings - is
+   * copied through unchanged. May return the input array itself.
+   */
+  pushBytes(chunk: Uint8Array): Uint8Array;
+  /** Release a sequence held back at the end of the stream, unchanged. */
+  flushBytes(): Uint8Array;
+  /** UTF-8 convenience over `pushBytes` for string producers and tests. */
   push(chunk: string): string;
   flush(): string;
 }
 
+function isSgrParams(bytes: readonly number[], from: number): boolean {
+  for (let i = from; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    // Digits, ';' and ':' only. A private marker (`<=>?`) or intermediate
+    // byte makes it a different control (e.g. `CSI > 4 ; 2 m` is XTMODKEYS).
+    if (!((b >= 0x30 && b <= 0x39) || b === 0x3a || b === 0x3b)) return false;
+  }
+  return true;
+}
+
 /**
  * Stateful streaming SGR rewriter that enforces `depth` across arbitrary chunk
- * boundaries without disturbing cursor, alternate-screen, mouse, OSC, or APC
- * control sequences.
+ * boundaries. It works on bytes, so nothing is decoded or re-encoded: the only
+ * bytes that change are those of a colour SGR in the ground state. Control
+ * strings (OSC, DCS, APC, PM, SOS) pass through byte for byte until their
+ * terminator, even when their payload contains something that looks like SGR.
  */
 export function createAnsiColorDepthTransformer(depth: ColorDepth): AnsiColorDepthTransformer {
-  let carry = "";
   const state: SgrState = { reverseFromBg: false };
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let mode: ScanMode = "ground";
+  let oscString = false;
+  /** Bytes of an ESC or CSI sequence not yet known to be SGR. */
+  let pending: number[] = [];
 
-  return {
-    push(chunk: string): string {
-      if (depth === "truecolor") return chunk;
-      if (chunk.length === 0) return "";
-      const input = carry + chunk;
-      carry = "";
+  const pushBytes = (chunk: Uint8Array): Uint8Array => {
+    if (depth === "truecolor" || chunk.length === 0) return chunk;
+    const out: Uint8Array[] = [];
+    let changed = false;
+    // Start of the current run copied through unchanged.
+    let span = mode === "esc" || mode === "csi" ? -1 : 0;
 
-      let result = "";
-      let cursor = 0;
+    const closeSpan = (end: number) => {
+      if (span >= 0 && end > span) out.push(chunk.subarray(span, end));
+      span = -1;
+    };
+    const emitPending = (extra?: number) => {
+      if (extra !== undefined) pending.push(extra);
+      if (pending.length > 0) out.push(Uint8Array.from(pending));
+      pending = [];
+      changed = true;
+    };
 
-      while (cursor < input.length) {
-        const esc = input.indexOf("\x1b", cursor);
-        if (esc === -1) {
-          result += input.slice(cursor);
-          break;
-        }
-        if (esc > cursor) {
-          result += input.slice(cursor, esc);
-        }
-
-        // Trailing bare ESC: wait for the next chunk.
-        if (esc + 1 >= input.length) {
-          carry = "\x1b";
-          break;
-        }
-
-        const next = input.charCodeAt(esc + 1);
-        if (next !== 0x5b /* '[' */) {
-          result += input.slice(esc, esc + 2);
-          cursor = esc + 2;
-          continue;
-        }
-
-        // Scan CSI parameter + intermediate bytes (0x20..0x3f) until final byte (0x40..0x7e).
-        let pos = esc + 2;
-        while (pos < input.length) {
-          const code = input.charCodeAt(pos);
-          if (code >= 0x40 && code <= 0x7e) break;
-          if (code < 0x20 || code > 0x3f) break;
-          pos += 1;
-        }
-
-        if (pos >= input.length) {
-          const tail = input.slice(esc);
-          if (tail.length <= MAX_PENDING_CSI_BYTES) {
-            carry = tail;
-          } else {
-            result += tail;
+    for (let i = 0; i < chunk.length; i++) {
+      const b = chunk[i]!;
+      switch (mode) {
+        case "ground":
+          if (b === ESC) {
+            closeSpan(i);
+            pending = [ESC];
+            mode = "esc";
           }
           break;
-        }
-
-        const finalByte = input.charCodeAt(pos);
-        if (finalByte === 0x6d /* 'm' */) {
-          const params = input.slice(esc + 2, pos);
-          result += rewriteSgr(params, depth, state);
-        } else {
-          result += input.slice(esc, pos + 1);
-        }
-        cursor = pos + 1;
+        case "esc":
+          if (b === CSI_INTRODUCER) {
+            pending.push(b);
+            mode = "csi";
+          } else if (b === ESC) {
+            emitPending();
+            pending = [ESC];
+          } else {
+            emitPending(b);
+            span = i + 1;
+            if (b === OSC_INTRODUCER || STRING_INTRODUCERS.has(b)) {
+              oscString = b === OSC_INTRODUCER;
+              mode = "string";
+            } else {
+              mode = "ground";
+            }
+          }
+          break;
+        case "csi":
+          if (b >= 0x20 && b <= 0x3f) {
+            pending.push(b);
+            if (pending.length > MAX_PENDING_CSI_BYTES) {
+              emitPending();
+              span = i + 1;
+              mode = "csi-pass";
+            }
+          } else if (b >= 0x40 && b <= 0x7e) {
+            if (b === SGR_FINAL && isSgrParams(pending, 2)) {
+              const params = String.fromCharCode(...pending.slice(2));
+              pending = [];
+              out.push(encoder.encode(rewriteSgr(params, depth, state)));
+              changed = true;
+            } else {
+              emitPending(b);
+            }
+            span = i + 1;
+            mode = "ground";
+          } else if (b === ESC) {
+            emitPending();
+            pending = [ESC];
+            mode = "esc";
+          } else {
+            // A control byte aborts the sequence; pass it all through as-is.
+            emitPending(b);
+            span = i + 1;
+            mode = "ground";
+          }
+          break;
+        case "csi-pass":
+          // An over-long CSI is never SGR we rewrite: copy it to its final byte.
+          if (b >= 0x40 && b <= 0x7e) mode = "ground";
+          else if (b === ESC) {
+            closeSpan(i);
+            pending = [ESC];
+            mode = "esc";
+          } else if (b < 0x20 || b > 0x3f) mode = "ground";
+          break;
+        case "string":
+          if (b === ESC) mode = "string-esc";
+          else if ((oscString && b === BEL) || b === CAN || b === SUB) mode = "ground";
+          break;
+        case "string-esc":
+          // ST ends the string; any other ESC stays part of the payload.
+          if (b === ST_FINAL) mode = "ground";
+          else if (b !== ESC) mode = "string";
+          break;
       }
+    }
+    closeSpan(chunk.length);
+    if (!changed && out.length === 1) return out[0]!;
+    if (out.length === 0) return new Uint8Array(0);
+    return Buffer.concat(out);
+  };
 
-      return result;
+  const flushBytes = (): Uint8Array => {
+    const held = Uint8Array.from(pending);
+    pending = [];
+    mode = "ground";
+    return held;
+  };
+
+  return {
+    pushBytes,
+    flushBytes,
+    push(chunk: string): string {
+      if (depth === "truecolor") return chunk;
+      return decoder.decode(pushBytes(encoder.encode(chunk)), { stream: true });
     },
     flush(): string {
-      if (!carry) return "";
-      const remaining = carry;
-      carry = "";
-      return remaining;
+      return decoder.decode(flushBytes());
     },
   };
 }
@@ -409,29 +502,25 @@ export function createColorDepthOutputStream(
   depth: ColorDepth,
 ): ColorDepthOutputStream {
   const transformer = createAnsiColorDepthTransformer(depth);
-  const decoder = new TextDecoder("utf-8", { fatal: false });
 
   const stream = new Writable({
-    write(chunk, _encoding, callback) {
-      const text =
-        typeof chunk === "string"
-          ? chunk
-          : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
-            ? decoder.decode(chunk, { stream: true })
-            : String(chunk);
-      const transformed = transformer.push(text);
+    // Bytes in, bytes out: a frame that is not valid UTF-8 (or an image
+    // payload) reaches the PTY exactly as written, never as U+FFFD.
+    decodeStrings: true,
+    write(chunk: Buffer, _encoding, callback) {
+      const transformed = transformer.pushBytes(chunk);
       if (transformed.length === 0) {
         callback();
         return;
       }
-      target.write(transformed, "utf8", (err) => {
+      target.write(transformed, (err) => {
         callback(err ?? undefined);
       });
     },
   });
 
   const flushPending = () => {
-    const tail = decoder.decode() + transformer.flush();
+    const tail = transformer.flushBytes();
     if (tail.length > 0 && target.writable && !target.destroyed) {
       target.write(tail);
     }
