@@ -1269,32 +1269,51 @@ fn run_apply_controlled_supervisor() -> Result<(), CliFailure> {
 
     let host_lost = std::sync::Arc::new(AtomicBool::new(false));
     let input_host_lost = std::sync::Arc::clone(&host_lost);
+    let job_address = job as usize;
     std::thread::spawn(move || {
         let required = std::env::var("SWEEP_HOST_LIVENESS_REQUIRED")
             .ok()
             .as_deref()
             == Some("1");
+        let lose_host = || {
+            input_host_lost.store(required, Ordering::Release);
+            if required {
+                // The stdout copy may be blocked while a large candidate is
+                // being removed. The input watcher itself must terminate the
+                // job; host death cannot wait for the worker's next event.
+                // SAFETY: job_address is the live job owned by this process;
+                // terminating it repeatedly is safe while the handle is open.
+                unsafe {
+                    TerminateJobObject(job_address as windows_sys::Win32::Foundation::HANDLE, 70)
+                };
+            }
+        };
         let mut input = BufReader::new(io::stdin());
         let mut line = Vec::new();
         let mut forwarded_graceful_cancel = false;
         for fixed in 0..2 {
             line.clear();
-            let read = input.read_until(b'\n', &mut line);
+            let limit = if fixed == 0 {
+                MAX_STDIN_BYTES + 1
+            } else {
+                1025
+            };
+            let read = input.by_ref().take(limit).read_until(b'\n', &mut line);
             if !matches!(read, Ok(n) if n > 0)
                 || line.len() as u64 > MAX_STDIN_BYTES
                 || (fixed == 1 && line.len() > 1024)
                 || worker_stdin.write_all(&line).is_err()
             {
-                input_host_lost.store(required, Ordering::Release);
+                lose_host();
                 return;
             }
         }
         line.clear();
-        match input.read_until(b'\n', &mut line) {
+        match input.by_ref().take(1025).read_until(b'\n', &mut line) {
             Ok(0) => {
                 // Legacy direct control treated EOF as cancel. Hosted apply
                 // never does: EOF before an explicit cancel means host death.
-                input_host_lost.store(required, Ordering::Release);
+                lose_host();
             }
             Ok(_) => {
                 if line
@@ -1303,10 +1322,10 @@ fn run_apply_controlled_supervisor() -> Result<(), CliFailure> {
                     forwarded_graceful_cancel = worker_stdin.write_all(&line).is_ok();
                 }
                 if !forwarded_graceful_cancel {
-                    input_host_lost.store(required, Ordering::Release);
+                    lose_host();
                 }
             }
-            Err(_) => input_host_lost.store(required, Ordering::Release),
+            Err(_) => lose_host(),
         }
         // Closing worker stdin after a valid cancel is the legacy graceful
         // cancellation EOF. No reader join: ordinary completion leaves the
