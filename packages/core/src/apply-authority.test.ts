@@ -101,7 +101,7 @@ const [target, session, journal, backend] = process.argv.slice(2);
 try {
   const lease = acquireApplyAuthority(target, session, journal, backend === "rust" ? "rust" : "js");
   console.log("acquired");
-  setTimeout(() => { lease.release(); process.exit(0); }, 1200);
+  setTimeout(() => { lease.release(); process.exit(0); }, 5000);
 } catch (error) {
   console.error(error && error.refusalCode || error && error.message || String(error));
   process.exit(2);

@@ -215,9 +215,18 @@ type WindowsKernelSymbols = {
   GetProcessTimes: (...args: unknown[]) => unknown;
   QueryFullProcessImageNameW: (...args: unknown[]) => unknown;
   CloseHandle: (...args: unknown[]) => unknown;
+  GetCurrentProcess: (...args: unknown[]) => unknown;
+};
+type WindowsTokenSymbols = {
+  OpenProcessToken: (...args: unknown[]) => unknown;
+};
+type WindowsUserEnvSymbols = {
+  GetUserProfileDirectoryW: (...args: unknown[]) => unknown;
 };
 let darwinProcSymbols: DarwinProcSymbols | undefined;
 let windowsKernelSymbols: WindowsKernelSymbols | undefined;
+let windowsTokenSymbols: WindowsTokenSymbols | undefined;
+let windowsUserEnvSymbols: WindowsUserEnvSymbols | undefined;
 
 /** Load bun:ffi lazily and only when process evidence is needed. The published
  * CLI remains Node-compatible; Node cannot use FFI and falls back to hardened
@@ -279,6 +288,7 @@ function windowsProcessEvidenceFfi(pid: number): { start: string; image: string 
         GetProcessTimes: { args: ["u64", "buffer", "buffer", "buffer", "buffer"], returns: "i32" },
         QueryFullProcessImageNameW: { args: ["u64", "u32", "buffer", "buffer"], returns: "i32" },
         CloseHandle: { args: ["u64"], returns: "i32" },
+        GetCurrentProcess: { args: [], returns: "u64" },
       }).symbols as unknown as WindowsKernelSymbols;
     }
     const kernel = windowsKernelSymbols!;
@@ -513,6 +523,54 @@ function darwinProcessEvidence(pid: number): { start?: string; image?: string } 
   }
 }
 
+function windowsAccountHomeFfi(): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const ffi = loadNativeFfi();
+    if (!ffi) return undefined;
+    if (!windowsKernelSymbols) {
+      windowsKernelSymbols = ffi.dlopen("kernel32.dll", {
+        OpenProcess: { args: ["u32", "i32", "u32"], returns: "u64" },
+        GetProcessTimes: { args: ["u64", "buffer", "buffer", "buffer", "buffer"], returns: "i32" },
+        QueryFullProcessImageNameW: { args: ["u64", "u32", "buffer", "buffer"], returns: "i32" },
+        CloseHandle: { args: ["u64"], returns: "i32" },
+        GetCurrentProcess: { args: [], returns: "u64" },
+      }).symbols as unknown as WindowsKernelSymbols;
+    }
+    if (!windowsTokenSymbols) {
+      windowsTokenSymbols = ffi.dlopen("advapi32.dll", {
+        OpenProcessToken: { args: ["u64", "u32", "buffer"], returns: "i32" },
+      }).symbols as unknown as WindowsTokenSymbols;
+    }
+    if (!windowsUserEnvSymbols) {
+      windowsUserEnvSymbols = ffi.dlopen("userenv.dll", {
+        GetUserProfileDirectoryW: { args: ["u64", "buffer", "buffer"], returns: "i32" },
+      }).symbols as unknown as WindowsUserEnvSymbols;
+    }
+    const token = new BigUint64Array(1);
+    if (
+      !windowsTokenSymbols.OpenProcessToken(windowsKernelSymbols.GetCurrentProcess(), 0x0008, token)
+    )
+      return undefined;
+    const tokenHandle = token[0]!;
+    try {
+      const capacity = 32768;
+      const path = new Uint8Array(capacity * 2);
+      const length = new Uint32Array([capacity]);
+      if (!windowsUserEnvSymbols.GetUserProfileDirectoryW(tokenHandle, path, length))
+        return undefined;
+      const characters = length[0] ?? 0;
+      if (characters === 0 || characters > capacity) return undefined;
+      const value = Buffer.from(path.buffer, 0, characters * 2).toString("utf16le");
+      return value && isAbsolute(value) ? value : undefined;
+    } finally {
+      windowsKernelSymbols.CloseHandle(tokenHandle);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 const WINDOWS_PROFILE_SCRIPT = `
 $type = @'
 using System;
@@ -556,6 +614,8 @@ if ($null -ne $profile) {
 function accountHomeDir(): string {
   if (detectedAccountHome) return detectedAccountHome;
   if (process.platform === "win32") {
+    const native = windowsAccountHomeFfi();
+    if (native) return (detectedAccountHome = native);
     try {
       const encoded = execSystemFile(
         WINDOWS_POWERSHELL,
