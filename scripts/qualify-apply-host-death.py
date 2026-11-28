@@ -214,12 +214,16 @@ def process_rows() -> list[tuple[int, int, str]]:
         return windows_process_rows()
     return posix_process_rows()
 
-def is_sweep_engine(name: str) -> bool:
-    base = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return base in {"sweep-engine", "sweep-engine.exe"}
+def process_image_base(name: str) -> str:
+    return name.replace("\\", "/").rsplit("/", 1)[-1].lower()
 
-def destructive_engine_rows(host_pid: int) -> list[tuple[int, int, str]]:
-    rows = process_rows()
+def is_sweep_engine(name: str) -> bool:
+    return process_image_base(name) in {"sweep-engine", "sweep-engine.exe"}
+
+def is_bun_host(name: str) -> bool:
+    return process_image_base(name) in {"bun", "bun.exe"}
+
+def descendant_pids(host_pid: int, rows: list[tuple[int, int, str]]) -> set[int]:
     children: dict[int, list[int]] = {}
     for child, parent, _name in rows:
         children.setdefault(parent, []).append(child)
@@ -232,6 +236,11 @@ def destructive_engine_rows(host_pid: int) -> list[tuple[int, int, str]]:
                 continue
             descendants.add(child)
             stack.append(child)
+    return descendants
+
+def destructive_engine_rows(host_pid: int) -> list[tuple[int, int, str]]:
+    rows = process_rows()
+    descendants = descendant_pids(host_pid, rows)
     engines = [
         row
         for row in rows
@@ -248,6 +257,28 @@ def destructive_engine_rows(host_pid: int) -> list[tuple[int, int, str]]:
     }
     leaves = [row for row in engines if row[0] not in engine_parent_ids]
     return leaves or engines
+
+def js_deletion_rows(host_pid: int) -> list[tuple[int, int, str]]:
+    rows = process_rows()
+    descendants = descendant_pids(host_pid, rows)
+    host = [row for row in rows if row[0] == host_pid]
+    if host and is_bun_host(host[0][2]):
+        # The CLI runs inside this Bun process. Any additional Bun descendant is
+        # unexpected at the deterministic pause, but recording it too is safer
+        # than overlooking a launcher-shaped process tree.
+        return host + [
+            row for row in rows if row[0] in descendants and is_bun_host(row[2])
+        ]
+    return [row for row in rows if row[0] in descendants and is_bun_host(row[2])]
+
+def wait_for_js_deletion_process(host_pid: int, label: str, timeout: float = 10) -> list[tuple[int, int, str]]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = js_deletion_rows(host_pid)
+        if rows:
+            return rows
+        time.sleep(0.01)
+    raise RuntimeError(f"{label}: bun process performing in-process JS deletion was not observable")
 
 def wait_for_destructive_engine(host_pid: int, label: str, timeout: float = 10) -> list[tuple[int, int, str]]:
     deadline = time.monotonic() + timeout
@@ -359,12 +390,12 @@ def run_one(engine: str) -> None:
         # Rust deletion belongs to a native child (the leaf worker inside the
         # Windows job). Recording and requiring that process to exit proves the
         # hard host-death stop rather than merely the cooperative cancel flag.
-        # JS deletion runs in the host process killed below, so it has no
-        # separate destructive engine pid to observe.
+        # JS deletion runs inside the Bun host process; recording that process
+        # (or a launcher-created Bun child) proves the deleting process is gone.
         engine_processes = (
             wait_for_destructive_engine(proc.pid, engine)
             if engine == "rust"
-            else []
+            else wait_for_js_deletion_process(proc.pid, engine)
         )
         # Killing here is deterministic mid-apply: PAUSE_AFTER candidates
         # completed and the remaining candidates are still selected but unattempted.
