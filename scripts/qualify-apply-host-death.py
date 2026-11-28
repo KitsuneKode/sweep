@@ -104,6 +104,15 @@ def make_fixture(root: Path) -> list[Path]:
 def remaining_candidates(artifacts: list[Path]) -> int:
     return sum(1 for artifact in artifacts if artifact.exists())
 
+def candidate_states(artifacts: list[Path]) -> dict[Path, frozenset[str] | None]:
+    states: dict[Path, frozenset[str] | None] = {}
+    for artifact in artifacts:
+        try:
+            states[artifact] = frozenset(entry.name for entry in artifact.iterdir())
+        except FileNotFoundError:
+            states[artifact] = None
+    return states
+
 def run_one(engine: str) -> None:
     with tempfile.TemporaryDirectory(prefix=f"sweep-host-death-{engine}-", dir=base) as owned:
         root = Path(owned)
@@ -137,12 +146,19 @@ def run_one(engine: str) -> None:
                 raise RuntimeError(f"{engine}: host exited before the deterministic apply pause: rc={proc.returncode}\n{out.decode(errors='replace')}\n{err.decode(errors='replace')}")
             if time.monotonic() - started > 60:
                 proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
                 raise RuntimeError(f"{engine}: deterministic apply pause was not reached within 60s")
             time.sleep(0.002)
 
-        # The engine/host is now inside the test-only pause. Killing here is
-        # deterministic mid-apply: PAUSE_AFTER candidates completed and the
-        # remaining candidates are still selected but unattempted.
+        # The engine/host is now inside the test-only pause. Snapshot candidate
+        # contents before killing: a surviving process must not remove entries
+        # from an existing candidate even if the candidate root itself remains.
+        paused_state = candidate_states(artifacts)
+        # Killing here is deterministic mid-apply: PAUSE_AFTER candidates
+        # completed and the remaining candidates are still selected but unattempted.
         proc.kill()
         proc.wait(timeout=5)
         at_kill = remaining_candidates(artifacts)
@@ -152,7 +168,8 @@ def run_one(engine: str) -> None:
             raise RuntimeError(f"{engine}: forced host death happened before deletion started")
         time.sleep(PAUSE_MS / 1000 + 1.5)
         later = remaining_candidates(artifacts)
-        if later != at_kill:
+        later_state = candidate_states(artifacts)
+        if later != at_kill or later_state != paused_state:
             raise RuntimeError(f"{engine}: deletion continued after host death ({at_kill} -> {later} candidate artifacts)")
         journals = sorted((config / "journals").glob("*.jsonl"))
         if len(journals) != 1:
@@ -176,8 +193,16 @@ def run_one(engine: str) -> None:
             raise RuntimeError(f"{engine}: recover did not emit JSON: rc={recover.returncode} stdout={recover.stdout!r} stderr={recover.stderr!r}") from error
         if report.get("complete") is not False or report.get("armed") is not True:
             raise RuntimeError(f"{engine}: recover misreported interrupted journal: {report}")
-        statuses = {candidate.get("status") for candidate in report.get("candidates", [])}
-        if statuses != {"unknown"}:
+        journaled_ids = [record.get("candidateId") for record in records if record.get("type") == "candidate"]
+        recovered = report.get("candidates", [])
+        recovered_ids = [candidate.get("candidateId") for candidate in recovered]
+        if len(recovered_ids) != len(set(recovered_ids)) or sorted(recovered_ids) != sorted(journaled_ids):
+            raise RuntimeError(
+                f"{engine}: recovery must report every armed candidate exactly once "
+                f"(journal={len(journaled_ids)}, recovered={len(recovered_ids)})"
+            )
+        statuses = {candidate.get("status") for candidate in recovered}
+        if len(statuses) != 1 or statuses != {"unknown"}:
             raise RuntimeError(f"{engine}: interrupted candidates must be unknown, got {statuses}")
         owner = json.loads((config / "apply.lock/owner.json").read_text())
         if owner.get("pid") != proc.pid or owner.get("journalPath") != str(journals[0]):

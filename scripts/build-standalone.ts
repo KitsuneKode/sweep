@@ -73,6 +73,7 @@ export async function buildStandaloneExecutable(options: StandaloneBuildOptions)
   const isLinuxMusl = isLinuxMuslTarget(options.target);
   const define: Record<string, string> = {
     __SWEEP_VERSION__: JSON.stringify(version),
+    __SWEEP_APPLY_FAULT_INJECTION__: "false",
     "process.env.NODE_ENV": '"production"',
     "process.env.DEV": '"false"',
   };
