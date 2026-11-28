@@ -46,6 +46,13 @@ describe("public documentation boundaries", () => {
     expect(live.meta).toContainEqual({ property: "og:image", content: `${site}/og.png` });
     expect(live.meta).toContainEqual({ name: "twitter:card", content: "summary_large_image" });
     expect(live.meta).toContainEqual({ property: "og:type", content: "article" });
+    expect(live.meta).toContainEqual({ property: "og:locale", content: "en_US" });
+    expect(live.meta).toContainEqual({ name: "twitter:title", content: "Safety | Sweep" });
+    expect(live.meta).toContainEqual({ name: "twitter:description", content: "Review" });
+    expect(live.meta).toContainEqual({
+      name: "twitter:image:alt",
+      content: "Sweep storage card: 4.2 GiB of reclaimable build output split by rebuild cost.",
+    });
     expect(live.scripts).toHaveLength(1);
   });
   test("structured data cannot close its script tag", () => {
@@ -58,6 +65,8 @@ describe("public documentation boundaries", () => {
     const [web, app] = homeJsonLd(site, `${site}/`) as Record<string, unknown>[];
     expect(web!["@type"]).toBe("WebSite");
     expect(app!.image).toBe(`${site}/og.png`);
+    expect(app!["@type"]).toEqual(["SoftwareApplication", "SoftwareSourceCode"]);
+    expect(app!.softwareVersion).toBe("0.5.3");
     const [, crumbs] = docJsonLd("Safety", "Review", [
       { name: "Docs", path: "/docs" },
       { name: "Safety", path: "/docs/users/safety" },
@@ -71,6 +80,7 @@ describe("public documentation boundaries", () => {
     const xml = sitemap(["/", "/docs", "/docs", "/docs?a=1&b=2"], "https://docs.example.org");
     expect(xml.match(/<loc>/g)?.length).toBe(3);
     expect(xml).toContain("a=1&amp;b=2");
+    expect(xml.match(/<lastmod>/g)?.length).toBe(3);
   });
   test("repository Markdown resolves to documentation routes including anchors and hubs", () => {
     expect(docHref("index.md", "users/getting-started.md")).toBe("/docs/users/getting-started");

@@ -28,7 +28,7 @@ export interface HeadOptions {
 }
 
 const OG_IMAGE = { path: "/og.png", width: "1200", height: "630" };
-const OG_ALT = "Sweep's terminal review: build artifacts listed with sizes and risk tiers.";
+const OG_ALT = "Sweep storage card: 4.2 GiB of reclaimable build output split by rebuild cost.";
 
 /** Absolute URLs (canonical, social image, JSON-LD) only exist for a configured public origin. */
 export function pageHead(
@@ -51,8 +51,10 @@ export function pageHead(
       { property: "og:description", content: description },
       { property: "og:type", content: options.type ?? "website" },
       { property: "og:site_name", content: "Sweep" },
-      { property: "og:locale", content: "en" },
+      { property: "og:locale", content: "en_US" },
       { name: "twitter:card", content: image ? "summary_large_image" : "summary" },
+      { name: "twitter:title", content: fullTitle },
+      { name: "twitter:description", content: description },
       ...(canonical ? [{ property: "og:url", content: canonical }] : []),
       ...(image
         ? [
@@ -61,6 +63,7 @@ export function pageHead(
             { property: "og:image:height", content: OG_IMAGE.height },
             { property: "og:image:alt", content: OG_ALT },
             { name: "twitter:image", content: image },
+            { name: "twitter:image:alt", content: OG_ALT },
           ]
         : []),
     ],
@@ -89,7 +92,7 @@ export function homeJsonLd(siteUrl: string, canonical: string): object[] {
     },
     {
       "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
+      "@type": ["SoftwareApplication", "SoftwareSourceCode"],
       name: "Sweep",
       alternateName: "@kitsunekode/sweep",
       description:
@@ -101,6 +104,13 @@ export function homeJsonLd(siteUrl: string, canonical: string): object[] {
       downloadUrl: "https://www.npmjs.com/package/@kitsunekode/sweep",
       codeRepository: REPOSITORY,
       license: "https://opensource.org/licenses/MIT",
+      softwareVersion: "0.5.3",
+      author: {
+        "@type": "Organization",
+        name: "KitsuneKode",
+        url: "https://github.com/KitsuneKode",
+      },
+      sameAs: [REPOSITORY, "https://www.npmjs.com/package/@kitsunekode/sweep"],
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     },
   ];
@@ -119,6 +129,17 @@ export function docJsonLd(
       description,
       url: canonical,
       image: new URL(OG_IMAGE.path, siteUrl).href,
+      author: {
+        "@type": "Organization",
+        name: "KitsuneKode",
+        url: "https://github.com/KitsuneKode",
+      },
+      publisher: {
+        "@type": "Organization",
+        name: "KitsuneKode",
+        url: "https://github.com/KitsuneKode",
+      },
+      dateModified: new Date().toISOString().slice(0, 10),
       isPartOf: { "@type": "WebSite", name: "Sweep", url: new URL("/", siteUrl).href },
     },
     {
@@ -147,5 +168,6 @@ export function sitemap(paths: string[], siteUrl: string): string {
       /[&<>"']/g,
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!,
     );
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...new Set(paths)].map((path) => `<url><loc>${escape(new URL(path, siteUrl).href)}</loc></url>`).join("")}</urlset>\n`;
+  const lastmod = new Date().toISOString().slice(0, 10);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...new Set(paths)].map((path) => `<url><loc>${escape(new URL(path, siteUrl).href)}</loc><lastmod>${lastmod}</lastmod></url>`).join("")}</urlset>\n`;
 }
