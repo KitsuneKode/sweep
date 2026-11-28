@@ -656,7 +656,10 @@ async function runEngineAsync(
         return;
       }
       // Finish the current removal and drain an authoritative outcome report.
-      proc.stdin.end('{"type":"cancel"}\n');
+      // Keep the control pipe open after writing cancel: on Windows the
+      // supervisor treats EOF as host death and must keep watching it while
+      // in-flight cancellation cleanup runs.
+      proc.stdin.write('{"type":"cancel"}\n');
       const watchdog = setTimeout(() => {
         proc.kill("SIGKILL");
         settle(() =>

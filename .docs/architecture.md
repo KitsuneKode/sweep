@@ -264,10 +264,12 @@ Both engines re-validate before deleting:
   the engine exits immediately on EOF, unexpected data, or a persistent read
   error. Linux additionally installs `PR_SET_PDEATHSIG(SIGKILL)` in the engine
   and checks the expected parent pid to close the fork/exec race. macOS uses a
-  kqueue `EVFILT_PROC` parent-exit watcher plus the pipe. Other Unix apply uses
-  the pipe. On Windows the spawned engine is a thin supervisor that places its
-  hidden re-executed worker in a kill-on-close job object; host stdin EOF
-  before an explicit cancel, host stdout loss, supervisor death, or job-handle
+  kqueue `EVFILT_PROC` parent-exit watcher plus the pipe; both Linux and macOS
+  check the expected host pid to close the fork/exec race. Other Unix apply
+  uses the pipe. On Windows the spawned engine is a thin supervisor that places
+  its hidden re-executed worker in a kill-on-close job object. The hosted host
+  keeps the control pipe open after sending cancel, so host stdin EOF before
+  or after cancellation, host stdout loss, supervisor death, or job-handle
   closure terminates the worker. Forced host death therefore cannot leave a
   native deletion running merely to finish a large tree. Because no final
   receipt can be trusted in that case, the incomplete journal remains the

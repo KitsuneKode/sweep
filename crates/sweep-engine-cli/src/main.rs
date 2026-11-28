@@ -1045,10 +1045,19 @@ fn install_parent_death_signal() -> Result<(), CliFailure> {
 #[cfg(target_os = "macos")]
 fn install_parent_exit_monitor() -> Result<(), CliFailure> {
     // kqueue gives prompt parent-exit notification on macOS, which has no
-    // PR_SET_PDEATHSIG. The liveness pipe below covers registration races and
-    // remains authoritative if this monitor cannot be installed by a future
-    // sandbox; installation failure itself is fail-closed for hosted apply.
-    let parent = unsafe { libc::getppid() } as libc::uintptr_t;
+    // PR_SET_PDEATHSIG. The liveness pipe below remains authoritative if this
+    // monitor cannot be installed by a future sandbox; installation failure
+    // itself is fail-closed for hosted apply. Like the Linux parent-death
+    // setup, compare against the authorizing host before registering: if that
+    // host already exited, getppid() is only the replacement parent.
+    let expected_parent = std::env::var("SWEEP_HOST_PID")
+        .ok()
+        .and_then(|raw| raw.parse::<libc::pid_t>().ok())
+        .unwrap_or_else(|| unsafe { libc::getppid() });
+    if unsafe { libc::getppid() } != expected_parent {
+        host_liveness_exit();
+    }
+    let parent = expected_parent as libc::uintptr_t;
     let queue = unsafe { libc::kqueue() };
     if queue < 0 {
         return Err(CliFailure::failure(format!(
@@ -1068,6 +1077,9 @@ fn install_parent_exit_monitor() -> Result<(), CliFailure> {
     if unsafe { libc::kevent(queue, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
         let error = io::Error::last_os_error();
         unsafe { libc::close(queue) };
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            host_liveness_exit();
+        }
         return Err(CliFailure::failure(format!(
             "cannot register parent-death monitor: {error}"
         )));
@@ -1309,7 +1321,6 @@ fn run_apply_controlled_supervisor() -> Result<(), CliFailure> {
         };
         let mut input = BufReader::new(io::stdin());
         let mut line = Vec::new();
-        let mut forwarded_graceful_cancel = false;
         for fixed in 0..2 {
             line.clear();
             let limit = if fixed == 0 {
@@ -1327,28 +1338,51 @@ fn run_apply_controlled_supervisor() -> Result<(), CliFailure> {
                 return;
             }
         }
-        line.clear();
-        match input.by_ref().take(1025).read_until(b'\n', &mut line) {
-            Ok(0) => {
-                // Legacy direct control treated EOF as cancel. Hosted apply
-                // never does: EOF before an explicit cancel means host death.
-                lose_host();
-            }
-            Ok(_) => {
-                if line
-                    == br#"{"type":"cancel"}
-"# {
-                    forwarded_graceful_cancel = worker_stdin.write_all(&line).is_ok();
-                }
-                if !forwarded_graceful_cancel {
+        let mut forwarded_cancel = false;
+        loop {
+            line.clear();
+            match input.by_ref().take(1025).read_until(b'\n', &mut line) {
+                Ok(0) => {
+                    // Legacy direct control treated EOF as cancel. Hosted apply
+                    // never does: the hosted host keeps stdin open even after
+                    // cancel, so EOF is always host death or control loss.
                     lose_host();
+                    return;
+                }
+                Ok(_) => {
+                    if line.len() > 1024
+                        || line.last() != Some(&b'\n')
+                        || line
+                            != br#"{"type":"cancel"}
+"# {
+                        lose_host();
+                        return;
+                    }
+                    if !forwarded_cancel {
+                        forwarded_cancel = true;
+                        // A broken worker pipe means the worker already exited
+                        // or crashed; it is not evidence that the host died.
+                        // Never discard a completed worker report because a
+                        // late cancel could not be written to that pipe.
+                        let _ = worker_stdin.write_all(&line);
+                    }
+                    if !required {
+                        // Direct legacy control may close stdin after cancel.
+                        // Dropping the forwarding pipe preserves that graceful
+                        // cancellation EOF for the worker.
+                        return;
+                    }
+                    // Hosted cancellation is not the end of host liveness
+                    // monitoring. Keep reading until the worker exits: a host
+                    // killed while in-flight cancellation cleanup runs still
+                    // closes this control pipe and must terminate the job.
+                }
+                Err(_) => {
+                    lose_host();
+                    return;
                 }
             }
-            Err(_) => lose_host(),
         }
-        // Closing worker stdin after a valid cancel is the legacy graceful
-        // cancellation EOF. No reader join: ordinary completion leaves the
-        // host control pipe open and this thread blocked until process exit.
     });
 
     let mut output = io::stdout().lock();

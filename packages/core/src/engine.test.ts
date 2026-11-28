@@ -625,6 +625,89 @@ for (const backend of ["js", "rust"] as const) {
   );
 }
 
+test.skipIf(process.platform === "win32")(
+  "rust: cooperative cancellation keeps the host control pipe open",
+  async () => {
+    const { chmodSync } = await import("node:fs");
+    mkdirSync(dir("node_modules"));
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const binary = dir("cancel-observing-engine");
+    const marker = dir("cancel-stdin-state.json");
+    writeFileSync(
+      binary,
+      `#!/usr/bin/env bun
+import {writeFileSync} from "node:fs";
+if (process.argv[2] === "--capabilities") {
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"hostLiveness":true}\\n');
+  process.exit(0);
+}
+let request;
+let started = false;
+let cancelSeen = false;
+let stdinEnded = false;
+let buffered = "";
+const emit = value => process.stdout.write(JSON.stringify(value) + "\\n");
+function finish() {
+  writeFileSync(${JSON.stringify(marker)}, JSON.stringify({stdinEnded}));
+  const ids = request.plan.selectedCandidateIds;
+  emit({
+    type: "apply_completed",
+    report: {
+      protocolVersion: request.plan.protocolVersion,
+      targetDir: request.plan.targetDir,
+      selectedCandidateIds: ids,
+      deletedCount: 0,
+      failedCount: 0,
+      totalBytesFreed: 0,
+      failedPaths: [],
+      outcomes: ids.map(candidateId => ({candidateId, status: "unattempted"})),
+      interrupted: true,
+    },
+  });
+  process.exit(0);
+}
+process.stdin.on("data", chunk => {
+  buffered += chunk.toString();
+  let newline;
+  while ((newline = buffered.indexOf("\\n")) >= 0) {
+    const line = buffered.slice(0, newline);
+    buffered = buffered.slice(newline + 1);
+    if (!request) {
+      request = JSON.parse(line);
+    } else if (!started) {
+      started = true;
+      emit({type:"apply_begin",candidateId:request.plan.selectedCandidateIds[0]});
+    } else if (!cancelSeen && line === '{"type":"cancel"}') {
+      cancelSeen = true;
+      setTimeout(finish, 75);
+    }
+  }
+});
+process.stdin.on("end", () => {
+  stdinEnded = true;
+});
+`,
+    );
+    chmodSync(binary, 0o700);
+    const previous = process.env.SWEEP_ENGINE_PATH;
+    const cancel = new AbortController();
+    process.env.SWEEP_ENGINE_PATH = binary;
+    try {
+      const applied = await applyPlanWithBackend(plan, "rust", {
+        signal: cancel.signal,
+        onBegin: () => cancel.abort(),
+      });
+      expect(applied.interrupted).toBe(true);
+      expect(applied.report.deletedCount).toBe(0);
+      expect(JSON.parse(readFileSync(marker, "utf8")).stdinEnded).toBe(false);
+      expect(existsSync(dir("node_modules"))).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.SWEEP_ENGINE_PATH;
+      else process.env.SWEEP_ENGINE_PATH = previous;
+    }
+  },
+);
+
 test("rust: an unavailable binary refuses before deletion and preserves the plan", async () => {
   mkdirSync(dir("node_modules"));
   const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
@@ -693,7 +776,7 @@ test.skipIf(process.platform === "win32")(
       `#!/usr/bin/env bun
 import {writeFileSync} from "node:fs";
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
 } else {
   writeFileSync(${JSON.stringify(started)}, "unsafe apply started");
 }
@@ -703,10 +786,17 @@ if (process.argv[2] === "--capabilities") {
     const previous = process.env.SWEEP_ENGINE_PATH;
     process.env.SWEEP_ENGINE_PATH = binary;
     try {
-      await expect(applyPlanWithBackend(plan, "rust")).rejects.toMatchObject({
+      const failure = await applyPlanWithBackend(plan, "rust").then(
+        () => {
+          throw new Error("uncontained apply unexpectedly started");
+        },
+        (error) => error,
+      );
+      expect(failure).toMatchObject({
         applyOutcome: "not_started",
         refusalCode: "engine_unavailable",
       });
+      expect(failure.message).toContain("host-death apply containment");
       expect(existsSync(started)).toBe(false);
       expect(existsSync(dir("node_modules"))).toBe(true);
     } finally {
