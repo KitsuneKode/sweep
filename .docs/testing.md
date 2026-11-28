@@ -97,6 +97,24 @@ serialization and load. TUI tests verify that a rescan's root identity survives
 queued and single-row plans. Missing snapshots and older engine capabilities
 must fail before destructive work.
 
+### Fake engines and other fixture processes
+
+A `#!` fake engine that can outlive one request (a stuck engine, a reader
+that never answers) is spawned by the code under test, often into its own
+process group, so the test cannot rely on that code to kill it. Use
+`@kitsunekode/sweep-test-fixtures/processes`:
+
+- put `fixtureLifeline(registry)` right after the `#!` line. The fixture
+  records its pid, exits when its parent dies, and exits after 60 s at most.
+- in `afterEach`, `await reapFixtureProcesses(registry)` before removing the
+  temp dir, then `assertNoLeakedFixtures(leaked)` after cleanup. Survivors
+  are SIGKILLed by process group and waited out, and the test fails.
+- for processes the test spawns itself, `await killAndReap(child)` in
+  `finally`.
+
+`/bin/sh` fixtures that sleep should `exec sleep` so a kill reaches the
+sleeping process instead of orphaning it.
+
 ## Scan engines
 
 | `--engine`       | Behavior                                                                                   |

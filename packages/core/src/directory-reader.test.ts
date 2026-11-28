@@ -14,13 +14,22 @@ import { basename, join } from "node:path";
 import { directoryEntries, disposeDirectoryReader } from "./directory-reader.js";
 import { lookupExecutable } from "./executable-lookup.js";
 import { ResourceBudget } from "./resource-budget.js";
+import {
+  assertNoLeakedFixtures,
+  fixtureLifeline,
+  reapFixtureProcesses,
+} from "@kitsunekode/sweep-test-fixtures/processes";
 
 let owned: string;
 beforeEach(() => {
   owned = mkdtempSync(join(tmpdir(), "sweep-dir-reader-test-"));
   for (let i = 0; i < 65; i++) writeFileSync(join(owned, String(i)), "");
 });
-afterEach(() => rmSync(owned, { recursive: true, force: true }));
+afterEach(async () => {
+  const leaked = await reapFixtureProcesses(join(owned, ".fixture-pids"));
+  rmSync(owned, { recursive: true, force: true });
+  assertNoLeakedFixtures(leaked);
+});
 
 test("aborting a live reader rejects further entries", async () => {
   const budget = new ResourceBudget();
@@ -184,6 +193,7 @@ test.skipIf(process.platform === "win32")(
     writeFileSync(
       executable,
       `#!${process.execPath}
+${fixtureLifeline(join(owned, ".fixture-pids"))}
 // Emit an invalid reply without waiting for input; a reader must fail closed.
 process.stdout.write("not-json\\n");
 setInterval(() => {}, 1000);
