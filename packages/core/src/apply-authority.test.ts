@@ -19,7 +19,9 @@ import { join } from "node:path";
 import {
   acquireApplyAuthority,
   applyAuthorityDir,
+  listApplyAuthorityLocks,
   removeProvenStaleApplyLocks,
+  setSupplementalApplyAuthorityDirsForTest,
   type ApplyOwnerIdentity,
 } from "./apply-authority.js";
 import { beginApplySession } from "./apply-session.js";
@@ -40,6 +42,7 @@ afterEach(() => {
   else process.env.SWEEP_FAULT_INJECTION = oldFault;
   if (oldHost === undefined) delete process.env.SWEEP_APPLY_HOST_ID;
   else process.env.SWEEP_APPLY_HOST_ID = oldHost;
+  setSupplementalApplyAuthorityDirsForTest(undefined);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -276,6 +279,49 @@ console.log(applyAuthorityDir());
   },
   30_000,
 );
+
+test("legacy runtime authority locations are scanned without becoming authoritative", async () => {
+  const root = fixture();
+  const legacy = join(root, "legacy-runtime-authority");
+  const canonical = join(root, "authority");
+  setSupplementalApplyAuthorityDirsForTest([legacy]);
+  const target = join(root, "project");
+  await planFor(target);
+  const holder = spawnHolder(root, target, { SWEEP_APPLY_AUTHORITY_DIR: legacy });
+  await holder.acquired();
+  try {
+    expect(applyAuthorityDir()).toBe(canonical);
+    const scanned = listApplyAuthorityLocks();
+    expect(
+      scanned.some(
+        (lock) => lock.kind === "apply" && lock.path.startsWith(join(legacy, "sessions")),
+      ),
+    ).toBe(true);
+    expect(() =>
+      acquireApplyAuthority(target, randomUUID(), join(root, "new-journal.jsonl"), "js"),
+    ).toThrow(/overlaps this canonical target/);
+    expect(
+      readdirSync(join(legacy, "sessions")).filter((name) => name.endsWith(".lock")),
+    ).toHaveLength(1);
+  } finally {
+    holder.kill("SIGKILL");
+    await holder.exit();
+  }
+}, 10_000);
+
+test("apply-unlock scans supplemental legacy locks without writing there", () => {
+  const root = fixture();
+  const legacy = join(root, "legacy-runtime-authority");
+  const legacyLock = join(legacy, "sessions", "incomplete.lock");
+  mkdirSync(legacyLock, { recursive: true });
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(legacyLock, oldTime, oldTime);
+  setSupplementalApplyAuthorityDirsForTest([legacy]);
+
+  expect(removeProvenStaleApplyLocks().removed).toEqual([legacyLock]);
+  expect(existsSync(legacyLock)).toBe(false);
+  expect(applyAuthorityDir()).toBe(join(root, "authority"));
+});
 
 test("the authority path override is refused without the explicit fault-injection gate", () => {
   const root = mkdtempSync(join(tmpdir(), "sweep-authority-override-"));

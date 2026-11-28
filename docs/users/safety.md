@@ -212,7 +212,9 @@ An exact, ancestor, descendant, symlink-alias, or device/inode overlap with
 another armed apply blocks the new CLI apply even when the two runs use
 different `SWEEP_CONFIG_DIR` values or different HOME/XDG shell environments.
 The lock namespace is resolved from the operating-system account database (or
-Windows process token), not those shell variables.
+Windows process token), not those shell variables. On Linux a private
+`/run/user/<uid>` compatibility location is scanned for older locks, but the
+canonical account-home namespace remains the only write location.
 On Linux, sweep also uses mount-table evidence for bind-mounted subtrees.
 Disjoint target roots can run concurrently. This cooperative lock does not
 stop external filesystem writers or callers invoking the core engine API

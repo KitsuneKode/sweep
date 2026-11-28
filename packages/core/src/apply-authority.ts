@@ -163,52 +163,117 @@ function processStartTicks(pid: number): number | undefined {
   }
 }
 
-function processStartTime(pid: number): string | undefined {
-  try {
-    if (process.platform === "darwin") return darwinProcessEvidence(pid)?.start;
-    if (process.platform === "win32") {
-      const value = execFileSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('o')`,
-        ],
-        { encoding: "utf8", timeout: 1000 },
-      ).trim();
-      return value || undefined;
+const WINDOWS_PROCESS_EVIDENCE_SCRIPT = `
+$type = @'
+using System;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SweepProcessEvidence {
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern IntPtr OpenProcess(uint processAccess, bool inheritHandle, int processId);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool GetProcessTimes(
+    IntPtr hProcess,
+    out System.Runtime.InteropServices.ComTypes.FILETIME creationTime,
+    out System.Runtime.InteropServices.ComTypes.FILETIME exitTime,
+    out System.Runtime.InteropServices.ComTypes.FILETIME kernelTime,
+    out System.Runtime.InteropServices.ComTypes.FILETIME userTime);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern bool QueryFullProcessImageName(
+    IntPtr hProcess,
+    uint flags,
+    StringBuilder exeName,
+    ref uint size);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr handle);
+
+  private static long FileTimeValue(System.Runtime.InteropServices.ComTypes.FILETIME value) {
+    return ((long)value.dwHighDateTime << 32) | (value.dwLowDateTime & 0xffffffffL);
+  }
+
+  private static string Encode(string value) {
+    return Convert.ToBase64String(Encoding.Unicode.GetBytes(value));
+  }
+
+  public static string InspectEncoded(int pid) {
+    IntPtr handle = OpenProcess(0x1000, false, pid);
+    if (handle == IntPtr.Zero) handle = OpenProcess(0x0400, false, pid);
+    if (handle == IntPtr.Zero) return null;
+    try {
+      System.Runtime.InteropServices.ComTypes.FILETIME creation;
+      System.Runtime.InteropServices.ComTypes.FILETIME exit;
+      System.Runtime.InteropServices.ComTypes.FILETIME kernel;
+      System.Runtime.InteropServices.ComTypes.FILETIME user;
+      if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)) return null;
+      string start;
+      try {
+        start = DateTime.FromFileTimeUtc(FileTimeValue(creation)).ToString(
+          "o",
+          CultureInfo.InvariantCulture);
+      } catch {
+        return null;
+      }
+      uint capacity = 32768;
+      StringBuilder builder = new StringBuilder((int)capacity);
+      uint size = capacity;
+      if (!QueryFullProcessImageName(handle, 0, builder, ref size)) return null;
+      string image = builder.ToString();
+      if (image.Length == 0) return null;
+      return Encode(start) + ":" + Encode(image);
+    } finally {
+      CloseHandle(handle);
     }
-  } catch {
-    return undefined;
+  }
+}
+'@
+Add-Type -TypeDefinition $type -ErrorAction Stop
+$encoded = [SweepProcessEvidence]::InspectEncoded(__SWEEP_PID__)
+if ($null -ne $encoded) {
+  Write-Output $encoded
+}
+`;
+
+let currentWindowsEvidence: { start: string; image: string } | undefined;
+
+function windowsProcessEvidence(pid: number): { start: string; image: string } | undefined {
+  if (process.platform !== "win32") return undefined;
+  if (pid === process.pid && currentWindowsEvidence) return currentWindowsEvidence;
+  const command = WINDOWS_PROCESS_EVIDENCE_SCRIPT.replace("__SWEEP_PID__", String(pid));
+  for (const shell of [
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "powershell.exe",
+  ]) {
+    try {
+      const encoded = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", command], {
+        encoding: "utf8",
+        timeout: 5_000,
+      }).trim();
+      const [start64, image64] = encoded.split(":");
+      if (!start64 || !image64) continue;
+      const start = Buffer.from(start64, "base64").toString("utf16le");
+      const image = Buffer.from(image64, "base64").toString("utf16le");
+      if (!start || !image) continue;
+      const evidence = { start, image };
+      if (pid === process.pid) currentWindowsEvidence = evidence;
+      return evidence;
+    } catch {}
   }
   return undefined;
 }
 
-function processExecutable(pid: number): string | undefined {
+function canonicalExecutable(path: string): string {
   try {
-    if (process.platform === "darwin") {
-      const exact = darwinProcessEvidence(pid)?.image;
-      if (!exact) return undefined;
-      try {
-        return realpathSync(exact);
-      } catch {
-        return resolve(exact);
-      }
-    }
-    if (process.platform === "win32") {
-      const value = execFileSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid}).Path`],
-        { encoding: "utf8", timeout: 1000 },
-      ).trim();
-      if (!value) return undefined;
-      try {
-        return realpathSync(value);
-      } catch {
-        return resolve(value);
-      }
-    }
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function processStartTime(pid: number): string | undefined {
+  try {
+    if (process.platform === "darwin") return darwinProcessEvidence(pid)?.start;
+    if (process.platform === "win32") return windowsProcessEvidence(pid)?.start;
   } catch {
     return undefined;
   }
@@ -480,6 +545,54 @@ export function applyAuthorityDir(): string {
   return join(home, ".local", "state", "sweep", "apply-authority");
 }
 
+let supplementalAuthorityDirsForTest: string[] | undefined;
+
+/** Replace supplemental scan locations in tests. Production always uses the
+ * fixed per-user runtime compatibility location; test authority overrides do
+ * not implicitly scan the developer's real runtime directory. */
+export function setSupplementalApplyAuthorityDirsForTest(dirs?: string[]): void {
+  supplementalAuthorityDirsForTest = dirs?.map((dir) => resolve(dir));
+}
+
+function existingPrivateDir(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    if ((stat.mode & 0o077) !== 0) return false;
+    return stat.uid === process.getuid?.();
+  } catch {
+    return false;
+  }
+}
+
+/** Legacy Linux runtime authority directories scanned for overlap evidence.
+ * These are never selected as the write location and are never created here;
+ * environment variables cannot redirect them. Only a private systemd-style
+ * runtime directory is trusted enough to provide compatibility evidence. */
+function supplementalAuthorityDirs(): string[] {
+  if (supplementalAuthorityDirsForTest) return supplementalAuthorityDirsForTest;
+  if (process.env.SWEEP_APPLY_AUTHORITY_DIR) return [];
+  if (process.platform !== "linux") return [];
+  const uid = process.getuid?.();
+  if (uid === undefined) return [];
+  const runtime = join("/run/user", String(uid));
+  const candidate = join(runtime, "sweep", "apply-authority");
+  if (!existingPrivateDir(runtime) || !existingPrivateDir(candidate)) return [];
+  return [candidate];
+}
+
+function authorityScanDirs(): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  for (const root of [applyAuthorityDir(), ...supplementalAuthorityDirs()]) {
+    const key = normalizePathKey(root);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push(root);
+  }
+  return roots;
+}
+
 function ensurePrivateDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
@@ -600,8 +713,7 @@ function readLock(path: string, kind: ApplyAuthorityLock["kind"]): ApplyAuthorit
   }
 }
 
-export function listApplyAuthorityLocks(): ApplyAuthorityLock[] {
-  const root = applyAuthorityDir();
+function listApplyAuthorityLocksInRoot(root: string): ApplyAuthorityLock[] {
   if (!existsSync(root)) return [];
   const locks: ApplyAuthorityLock[] = [];
   const registry = join(root, "registry.lock");
@@ -611,7 +723,13 @@ export function listApplyAuthorityLocks(): ApplyAuthorityLock[] {
   for (const entry of readdirSync(sessions, { withFileTypes: true })) {
     if (entry.name.endsWith(".lock")) locks.push(readLock(join(sessions, entry.name), "apply"));
   }
-  return locks.sort((a, b) => a.path.localeCompare(b.path));
+  return locks;
+}
+
+export function listApplyAuthorityLocks(): ApplyAuthorityLock[] {
+  return authorityScanDirs()
+    .flatMap((root) => listApplyAuthorityLocksInRoot(root))
+    .sort((a, b) => a.path.localeCompare(b.path));
 }
 
 function normalizePathKey(path: string): string {
@@ -894,11 +1012,21 @@ function processIdentityMatches(
       return false;
     }
   }
-  if (process.platform === "darwin" || process.platform === "win32") {
+  if (process.platform === "darwin") {
+    const evidence = darwinProcessEvidence(pid);
     return (
       startTime !== undefined &&
-      processStartTime(pid) === startTime &&
-      processExecutable(pid) === executable
+      evidence?.start === startTime &&
+      evidence.image !== undefined &&
+      canonicalExecutable(evidence.image) === executable
+    );
+  }
+  if (process.platform === "win32") {
+    const evidence = windowsProcessEvidence(pid);
+    return (
+      startTime !== undefined &&
+      evidence?.start === startTime &&
+      canonicalExecutable(evidence.image) === executable
     );
   }
   return false;

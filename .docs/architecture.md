@@ -354,7 +354,10 @@ from `GetUserProfileDirectoryW` for the Windows process token rather than
 `<account-home>/Library/Application Support/sweep/apply-authority`, and
 Windows uses `<token-profile>/AppData/Local/sweep/apply-authority`. These are
 locations another local user cannot create before the victim, avoiding a
-world-writable-directory squatting denial of service. The absolute
+world-writable-directory squatting denial of service. On Linux, an already
+existing private `/run/user/<uid>/sweep/apply-authority` is also scanned for
+legacy overlap evidence, but it is never created or selected as the write
+location and cannot be redirected by `XDG_RUNTIME_DIR`. The absolute
 `SWEEP_APPLY_AUTHORITY_DIR` override exists only for tests and is refused
 unless `SWEEP_FAULT_INJECTION=1` is set explicitly. POSIX authority
 directories must be private (`0700`) and owned by the current user; malformed
@@ -393,7 +396,8 @@ build. Linux uses machine-id, boot_id, `/proc` start ticks, and executable
 identity. macOS uses the I/O platform UUID, boot time when available,
 `proc_pidinfo(PROC_PIDTBSDINFO)` start evidence, and `proc_pidpath` image
 evidence; Windows uses the machine GUID, boot time when available,
-`GetProcessTimes`-derived start evidence, and process image path. A live
+`GetProcessTimes`-derived start evidence, and `QueryFullProcessImageName`
+image evidence. A live
 owner or destructive child is reported only when its start and image proofs
 match; otherwise proof remains uncertain. A hostname fallback is forensic
 metadata only and never proves a shared-filesystem lock is local. Before a
