@@ -12,6 +12,9 @@ import {
   pathUsesProcessRelativeRoot,
   isPathWithinRoot,
   stripWindowsVerbatimPrefix,
+  normalizeWindowsGuardrailPath,
+  isWindowsProtectedSpelling,
+  isWslWindowsProtectedPath,
 } from "./guardrails.js";
 
 describe("assertSafeCwd", () => {
@@ -268,11 +271,21 @@ describe("assertSafeCwd: adversarial inputs", () => {
         "\\\\?\\C:\\Windows\\System32",
         "\\\\?\\c:\\windows\\winsxs",
         "\\\\?\\C:\\",
+        "\\\\.\\C:\\Windows",
+        "\\\\.\\C:\\Windows\\",
+        "\\\\.\\C:\\Windows\\System32\\..",
+        "//./C:/windows/system32",
+        "//./C:/Windows/System32/../..",
+        "\\\\.\\D:\\Program Files",
+        "\\\\.\\C:\\Users",
       ]) {
         expect(() => assertSafeCwd(path)).toThrow(GuardrailError);
       }
       expect(() => assertSafeCwd("C:\\WindowsBackup\\project")).not.toThrow();
       expect(() => assertSafeCwd("\\\\?\\C:\\Projects\\myapp")).not.toThrow();
+      expect(() => assertSafeCwd("\\\\.\\C:\\Projects\\myapp")).not.toThrow();
+      expect(() => assertSafeCwd("//./C:/dev/app")).not.toThrow();
+      expect(() => assertSafeCwd("\\\\.\\C:\\Users\\me\\proj")).not.toThrow();
     },
   );
 
@@ -281,19 +294,215 @@ describe("assertSafeCwd: adversarial inputs", () => {
     expect(() => assertSafeCwd(deep)).not.toThrow();
   });
 
-  test("strips Windows verbatim prefixes consistently on Windows and is a no-op on POSIX", () => {
-    expect(stripWindowsVerbatimPrefix("\\\\?\\C:\\Windows\\System32", true)).toBe(
-      "C:\\Windows\\System32",
-    );
-    expect(stripWindowsVerbatimPrefix("//?/C:/Windows/System32", true)).toBe("C:/Windows/System32");
-    expect(stripWindowsVerbatimPrefix("\\\\?\\UNC\\server\\share\\dir", true)).toBe(
-      "\\\\server\\share\\dir",
-    );
-    expect(stripWindowsVerbatimPrefix("\\\\?\\unc\\server\\share\\dir", true)).toBe(
-      "\\\\server\\share\\dir",
-    );
-    expect(stripWindowsVerbatimPrefix("\\\\?\\C:\\Windows", false)).toBe("\\\\?\\C:\\Windows");
+  const windowsPrefixCases: ReadonlyArray<{ input: string; windows: boolean; stripped: string }> = [
+    { input: "\\\\?\\C:\\Windows\\System32", windows: true, stripped: "C:\\Windows\\System32" },
+    { input: "//?/C:/Windows/System32", windows: true, stripped: "C:/Windows/System32" },
+    {
+      input: "\\\\?\\UNC\\server\\share\\dir",
+      windows: true,
+      stripped: "\\\\server\\share\\dir",
+    },
+    {
+      input: "\\\\?\\unc\\server\\share\\dir",
+      windows: true,
+      stripped: "\\\\server\\share\\dir",
+    },
+    { input: "\\\\?\\C:\\Windows", windows: false, stripped: "\\\\?\\C:\\Windows" },
+    { input: "\\\\.\\C:\\Windows\\System32", windows: true, stripped: "C:\\Windows\\System32" },
+    { input: "//./C:/Windows/System32", windows: true, stripped: "C:/Windows/System32" },
+    {
+      input: "\\\\.\\UNC\\server\\share\\dir",
+      windows: true,
+      stripped: "\\\\server\\share\\dir",
+    },
+    { input: "//./unc/server/share/dir", windows: true, stripped: "\\\\server/share/dir" },
+    { input: "\\\\.\\C:\\Windows", windows: false, stripped: "\\\\.\\C:\\Windows" },
+    { input: "C:\\Windows", windows: true, stripped: "C:\\Windows" },
+  ];
+
+  test("strips DOS device and verbatim prefixes, and leaves POSIX paths unchanged", () => {
+    for (const row of windowsPrefixCases) {
+      expect(stripWindowsVerbatimPrefix(row.input, row.windows)).toBe(row.stripped);
+    }
   });
+
+  const windowsNormalizedCases: ReadonlyArray<{
+    input: string;
+    normalized: string;
+    protectedRoot: boolean;
+  }> = [
+    {
+      input: "\\\\?\\C:\\Windows\\System32",
+      normalized: "C:\\Windows\\System32",
+      protectedRoot: true,
+    },
+    {
+      input: "//?/C:/Windows/System32",
+      normalized: "C:\\Windows\\System32",
+      protectedRoot: true,
+    },
+    {
+      input: "\\\\?\\UNC\\server\\share\\dir",
+      normalized: "\\\\server\\share\\dir",
+      protectedRoot: false,
+    },
+    {
+      input: "\\\\?\\unc\\Server\\Share\\dir\\..\\",
+      normalized: "\\\\Server\\Share",
+      protectedRoot: false,
+    },
+    {
+      input: "\\\\.\\C:\\Windows\\System32",
+      normalized: "C:\\Windows\\System32",
+      protectedRoot: true,
+    },
+    {
+      input: "//./c:/windows/system32",
+      normalized: "c:\\windows\\system32",
+      protectedRoot: true,
+    },
+    {
+      input: "\\\\.\\c:\\Windows\\System32\\..\\",
+      normalized: "c:\\Windows",
+      protectedRoot: true,
+    },
+    {
+      input: "//./C:/Windows/System32/../..",
+      normalized: "C:\\",
+      protectedRoot: true,
+    },
+    {
+      input: "\\\\.\\UNC\\server\\share\\dir",
+      normalized: "\\\\server\\share\\dir",
+      protectedRoot: false,
+    },
+    {
+      input: "//./unc/Server/Share/Windows/..",
+      normalized: "\\\\Server\\Share",
+      protectedRoot: false,
+    },
+    { input: "\\\\?\\C:\\Windows\\", normalized: "C:\\Windows", protectedRoot: true },
+    {
+      input: "\\\\.\\C:\\WindowsBackup\\project",
+      normalized: "C:\\WindowsBackup\\project",
+      protectedRoot: false,
+    },
+    {
+      input: "\\\\.\\C:\\Projects\\myapp",
+      normalized: "C:\\Projects\\myapp",
+      protectedRoot: false,
+    },
+    { input: "\\\\.\\C:\\Program Files\\", normalized: "C:\\Program Files", protectedRoot: true },
+    {
+      input: "\\\\.\\C:\\Program Files\\App",
+      normalized: "C:\\Program Files\\App",
+      protectedRoot: false,
+    },
+    {
+      input: "\\\\.\\C:\\Program Files (x86)",
+      normalized: "C:\\Program Files (x86)",
+      protectedRoot: true,
+    },
+    { input: "\\\\.\\D:\\Users", normalized: "D:\\Users", protectedRoot: true },
+    {
+      input: "\\\\.\\D:\\Users\\me\\proj",
+      normalized: "D:\\Users\\me\\proj",
+      protectedRoot: false,
+    },
+    { input: "\\\\.\\C:\\usr\\local", normalized: "C:\\usr\\local", protectedRoot: true },
+    {
+      input: "\\\\.\\C:\\usr\\local\\src",
+      normalized: "C:\\usr\\local\\src",
+      protectedRoot: false,
+    },
+    { input: "\\\\.\\C:\\usr", normalized: "C:\\usr", protectedRoot: true },
+    { input: "\\\\.\\C:\\etc", normalized: "C:\\etc", protectedRoot: true },
+    { input: "\\\\.\\C:\\etc\\project", normalized: "C:\\etc\\project", protectedRoot: false },
+    { input: "C:\\Windows\\..\\Users\\me", normalized: "C:\\Users\\me", protectedRoot: false },
+    { input: "C:/windows/system32/../..", normalized: "C:\\", protectedRoot: true },
+    { input: "\\\\?\\c:\\windows\\winsxs", normalized: "c:\\windows\\winsxs", protectedRoot: true },
+  ];
+
+  test("normalizes device and verbatim spellings before the Windows root check", () => {
+    for (const row of windowsNormalizedCases) {
+      expect(normalizeWindowsGuardrailPath(row.input)).toBe(row.normalized);
+      expect(isWindowsProtectedSpelling(row.input)).toBe(row.protectedRoot);
+    }
+  });
+
+  const wslProtectedCases: ReadonlyArray<{ path: string; protectedRoot: boolean }> = [
+    { path: "/mnt/c/Windows", protectedRoot: true },
+    { path: "/mnt/c/Windows/", protectedRoot: true },
+    { path: "/mnt/C/windows/System32", protectedRoot: true },
+    { path: "/MNT/c/WINDOWS/WinSxS", protectedRoot: true },
+    { path: "/mnt/c/Users/../Windows/System32", protectedRoot: true },
+    { path: "/mnt/c/Windows/System32/..", protectedRoot: true },
+    { path: "/mnt/c/Windows/../Users/me/proj", protectedRoot: false },
+    { path: "/mnt/c", protectedRoot: true },
+    { path: "/mnt/c/", protectedRoot: true },
+    { path: "/mnt/d", protectedRoot: true },
+    { path: "/mnt/c/Program Files", protectedRoot: true },
+    { path: "/mnt/c/Program Files/", protectedRoot: true },
+    { path: "/mnt/c/program files/App", protectedRoot: false },
+    { path: "/mnt/c/Program Files (x86)", protectedRoot: true },
+    { path: "/mnt/c/Users", protectedRoot: true },
+    { path: "/mnt/c/Users/me/proj", protectedRoot: false },
+    { path: "/mnt/c/ProgramData", protectedRoot: true },
+    { path: "/mnt/c/usr", protectedRoot: true },
+    { path: "/mnt/c/usr/local", protectedRoot: true },
+    { path: "/mnt/c/usr/local/src", protectedRoot: false },
+    { path: "/mnt/c/usr/bin", protectedRoot: false },
+    { path: "/mnt/c/etc", protectedRoot: true },
+    { path: "/mnt/c/etc/project", protectedRoot: false },
+    { path: "/mnt/c/WindowsBackup/project", protectedRoot: false },
+    { path: "/mnt/c/Windows.old/project", protectedRoot: false },
+    { path: "/mnt/c/dev/app", protectedRoot: false },
+    { path: "/mnt/data/Windows", protectedRoot: false },
+    { path: "/mnt/wsl/Windows", protectedRoot: false },
+    { path: "/mnt/cc/Windows", protectedRoot: false },
+    { path: "/media/c/Windows", protectedRoot: false },
+    { path: "\\mnt\\c\\Windows\\System32", protectedRoot: true },
+    { path: "/mnt/c\\Users\\..\\Windows", protectedRoot: true },
+    { path: "/mnt//c///Windows/", protectedRoot: true },
+    { path: "/etc/mnt/c/Windows", protectedRoot: false },
+    { path: "/mnt/c/../../etc", protectedRoot: false },
+  ];
+
+  test("WSL Windows system roots match case-insensitively, with either slash", () => {
+    for (const row of wslProtectedCases) {
+      expect(isWslWindowsProtectedPath(row.path)).toBe(row.protectedRoot);
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "refuses WSL Windows system roots and still scans project mounts",
+    () => {
+      for (const path of [
+        "/mnt/c/Windows",
+        "/mnt/c/WINDOWS/System32",
+        "/mnt/d/Program Files",
+        "/mnt/c",
+        "/mnt/c/Users",
+        "/mnt/c/Users/../Windows",
+        "/MNT/c/windows/",
+      ]) {
+        expect(() => assertSafeCwd(path)).toThrow(GuardrailError);
+      }
+      for (const path of [
+        "/mnt/c/Users/me/proj",
+        "/mnt/c/dev/app",
+        "/mnt/c/WindowsBackup/project",
+        "/mnt/c/program files/App",
+        "/mnt/data/projects/app",
+        "/mnt/c/usr/bin",
+        "/mnt/c/etc/project",
+      ]) {
+        expect(() => assertSafeCwd(path)).not.toThrow();
+      }
+      // `..` that leaves the mount is judged as the path it names.
+      expect(() => assertSafeCwd("/mnt/c/../../etc")).toThrow(GuardrailError);
+    },
+  );
 });
 
 describe("assertSafePattern: adversarial inputs", () => {

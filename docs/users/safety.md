@@ -83,7 +83,12 @@ appear in a scan as **blocked** and cannot be selected:
   operating-system trees: anything under `/etc`, `/sys`, `/proc`, `/dev`
   (except `/dev/shm`), `/boot`, `/bin`, `/sbin`, `/lib`, `/lib64` (plus
   `/private/etc` on macOS) or `C:\Windows` (on any Windows drive, including
-  `\\?\` verbatim paths) is refused as a scan target. `/run`, `/usr`, and `/var`
+  `\\?\` verbatim and `\\.\` device-namespace paths) is refused as a scan
+  target. Under WSL, the same Windows system roots mounted at `/mnt/<drive>`
+  are refused case-insensitively: the whole `/mnt/<drive>/Windows` tree, and
+  the drive root plus `Program Files`, `Program Files (x86)`, `Users`,
+  `ProgramData`, `usr`, `usr/local`, and `etc` themselves. A project under
+  `/mnt/<drive>/Users/<name>` stays scannable. `/run`, `/usr`, and `/var`
   themselves are refused, while directories beneath them such as
   `/run/media/<user>/<drive>`, `/run/user/<uid>/gvfs`, `/var/www`, `/var/tmp`,
   and `/usr/local/src` remain scannable.
@@ -98,7 +103,8 @@ each path before removing it.
 
 Matches inside POSIX operating-system trees (except `/dev/shm`), system installs
 (such as `/usr`, `/opt`, `/home/linuxbrew/.linuxbrew`, `Windows`, `Program
-Files`; Unix OS root names do not demote Windows drive paths such as `C:\dev`),
+Files`, including those trees on a WSL `/mnt/<drive>` mount; Unix OS root names
+do not demote Windows drive paths such as `C:\dev` or `/mnt/<drive>/dev`),
 or personal tool, editor, agent, and package-manager homes under your home
 folder (including `~/.bun`, `~/.cargo`, `~/.npm-global`, `~/.asdf`, `~/.mise`,
 `~/.conda`, `~/miniconda3`, `~/anaconda3`, `~/go/pkg`, `~/scoop`, `~/snap`,

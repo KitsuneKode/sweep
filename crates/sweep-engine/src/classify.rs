@@ -262,6 +262,15 @@ fn has_macos_app_bundle_ancestor(path: &Path) -> bool {
     false
 }
 
+fn wsl_mount_is_system_tool(segments: &[String]) -> bool {
+    let Some(relative) = guardrails::wsl_drive_relative_segments(segments) else {
+        return false;
+    };
+    SYSTEM_TOOL_DIRS
+        .iter()
+        .any(|prefix| starts_with_segments(&relative, prefix, true))
+}
+
 /// Platform-parameterized core of `is_inside_tool_home` so Windows drive/UNC
 /// and POSIX rules can be verified deterministically on every host OS.
 fn is_inside_tool_home_for(
@@ -272,6 +281,13 @@ fn is_inside_tool_home_for(
 ) -> bool {
     let case_fold = is_windows || is_macos;
     let (segments, prefix_kind) = split_path_segments(path, is_windows, case_fold);
+
+    // WSL drvfs mounts the Windows drive at `/mnt/<letter>`. The same system
+    // trees that are tool homes on `C:\` are tool homes there. Unix OS names
+    // stay off that mount, so `/mnt/c/dev` remains cleanable like `C:\dev`.
+    if wsl_mount_is_system_tool(&segments) {
+        return true;
+    }
 
     match prefix_kind {
         PathPrefixKind::None => {
@@ -633,8 +649,11 @@ mod tests {
             r"D:\bin\x\node_modules",
             r"C:\etc\project\node_modules",
             r"\\?\C:\dev\app\node_modules",
+            r"\\.\C:\dev\app\node_modules",
+            "//./C:/dev/app/node_modules",
             r"\\server\share\dev\app\node_modules",
             r"\\?\UNC\server\share\dev\app\node_modules",
+            r"\\.\UNC\server\share\dev\app\node_modules",
             r"C:\Users\dev\AppData\Local\Temp\t\node_modules",
             r"C:\Users\dev\go\src\proj\node_modules",
             r"C:\Users\dev\.t3\worktrees\x\node_modules",
@@ -650,6 +669,9 @@ mod tests {
             r"C:\Windows\System32\target",
             r"c:\windows\winsxs\target",
             r"\\?\C:\Windows\System32\target",
+            r"\\.\C:\Windows\System32\target",
+            "//./c:/windows/system32/target",
+            r"\\.\D:\Program Files\App\resources\node_modules",
             r"D:\Program Files\App\resources\node_modules",
             r"C:\Users\dev\AppData\Roaming\npm\node_modules",
             r"C:\Users\dev\go\pkg\mod\node_modules",
@@ -687,6 +709,32 @@ mod tests {
             false,
             false
         ));
+
+        for path in [
+            "/mnt/c/Windows/System32/node_modules",
+            "/mnt/C/windows/system32/node_modules",
+            "/mnt/c/Program Files/App/node_modules",
+            "/mnt/c/ProgramData/pkg/node_modules",
+            "/mnt/c/Users/../Windows/Temp/node_modules",
+            "/mnt/c/usr/lib/node_modules",
+        ] {
+            assert!(
+                is_inside_tool_home_for(path, posix_home, false, false),
+                "{path} should be protected"
+            );
+        }
+        for path in [
+            "/mnt/c/Users/me/Projects/app/node_modules",
+            "/mnt/c/dev/app/node_modules",
+            "/mnt/c/WindowsBackup/node_modules",
+            "/mnt/data/Windows/node_modules",
+            "/mnt/c/etc/project/node_modules",
+        ] {
+            assert!(
+                !is_inside_tool_home_for(path, posix_home, false, false),
+                "{path} should stay safe"
+            );
+        }
     }
 
     #[test]

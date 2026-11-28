@@ -98,6 +98,7 @@ fn assert_resolved_safe(resolved: &Path) -> Result<(), EngineError> {
 
     if is_blocked
         || is_prefix_blocked(resolved)
+        || (cfg!(target_os = "linux") && is_wsl_windows_protected_path(&resolved.to_string_lossy()))
         || path_has_protected_vcs_segment(&resolved.to_string_lossy())
         || aliases_protected_root(resolved, &roots)
     {
@@ -136,9 +137,9 @@ pub fn assert_safe_cwd(target_path: &str) -> Result<(), EngineError> {
         .into());
     }
 
-    // Strip Windows verbatim prefixes (`\\?\`, `\\?\UNC\`) before lexical
-    // normalization so verbatim spellings are judged identically to normal
-    // paths.
+    // Strip DOS device (`\\.\`) and verbatim (`\\?\`, `\\?\UNC\`) prefixes
+    // before lexical normalization so those spellings are judged identically
+    // to ordinary Windows paths.
     let cleaned = strip_verbatim_str(target_path);
 
     // `..` is not rejected here: normalization collapses it first, then the
@@ -147,16 +148,7 @@ pub fn assert_safe_cwd(target_path: &str) -> Result<(), EngineError> {
     // Relative input is absolutized against cwd first - otherwise
     // `sweep-engine apply` with a relative targetDir would check a fragment
     // against absolute blocked roots and silently pass.
-    let resolved = if Path::new(&cleaned).is_absolute() {
-        normalize_path(&cleaned)
-    } else {
-        normalize_path(
-            &std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("/"))
-                .join(&cleaned)
-                .to_string_lossy(),
-        )
-    };
+    let resolved = resolve_guardrail_path(&cleaned);
 
     assert_resolved_safe(&resolved)?;
 
@@ -165,7 +157,8 @@ pub fn assert_safe_cwd(target_path: &str) -> Result<(), EngineError> {
     // checks on the canonical path too (verbatim `\\?\` prefix stripped so it
     // compares like the lexical spelling).
     if let Ok(canonical_raw) = std::fs::canonicalize(&resolved) {
-        let canonical = normalize_path(&strip_verbatim_str(&canonical_raw.to_string_lossy()));
+        let canonical =
+            resolve_guardrail_path(&strip_verbatim_str(&canonical_raw.to_string_lossy()));
         let same = if cfg!(windows) || cfg!(target_os = "macos") {
             canonical.to_string_lossy().to_lowercase() == resolved.to_string_lossy().to_lowercase()
         } else {
@@ -179,30 +172,37 @@ pub fn assert_safe_cwd(target_path: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Drop Windows verbatim prefixes (`\\?\` and `\\?\UNC\`, including `/`
-/// variants) so lexical and canonical paths compare consistently against
-/// blocked roots and prefixes. JS parity: `stripWindowsVerbatimPrefix`.
+/// Drop DOS device (`\\.\`) and verbatim (`\\?\`, `\\?\UNC\`) prefixes,
+/// including `/` variants, so lexical and canonical paths compare
+/// consistently against blocked roots. `\\.\UNC\` is rewritten to a UNC path
+/// the same way `\\?\UNC\` is. A no-op off Windows so a POSIX path is not
+/// rewritten. JS parity: `stripWindowsVerbatimPrefix`.
 pub(crate) fn strip_verbatim_str_for(input: &str, is_windows: bool) -> String {
     if !is_windows {
         return input.to_owned();
     }
     let bytes = input.as_bytes();
     if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
+        && is_sep(bytes[0])
+        && is_sep(bytes[1])
+        && (bytes[2] == b'?' || bytes[2] == b'.')
+        && is_sep(bytes[3])
     {
         let rest = &input[4..];
-        if rest.len() >= 4
-            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
-            && (rest.as_bytes()[3] == b'\\' || rest.as_bytes()[3] == b'/')
+        let rest_bytes = rest.as_bytes();
+        if rest_bytes.len() >= 4
+            && rest_bytes[..3].eq_ignore_ascii_case(b"unc")
+            && is_sep(rest_bytes[3])
         {
             return format!("\\\\{}", &rest[4..]);
         }
         return rest.to_owned();
     }
     input.to_owned()
+}
+
+fn is_sep(byte: u8) -> bool {
+    byte == b'\\' || byte == b'/'
 }
 
 pub(crate) fn strip_verbatim_str(input: &str) -> String {
@@ -313,6 +313,26 @@ const UNIX_PREFIX_BLOCKED_ROOTS: &[&str] = &[
 #[cfg_attr(windows, allow(dead_code))]
 const UNIX_PREFIX_BLOCKED_EXCEPTIONS: &[&str] = &["/dev/shm"];
 
+/// Directories at the root of a Windows drive that are exact-match scan
+/// targets. `Windows` is also prefix-blocked: the directory itself stays in
+/// the inode set, and everything under it is refused. `Users` is exact-match
+/// only, so `C:\Users\<name>\Projects` stays scannable.
+/// JS parity: `WINDOWS_DRIVE_EXACT_ROOTS` in `guardrails.ts`.
+const WINDOWS_DRIVE_EXACT_ROOTS: &[&str] = &[
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "Users",
+    "ProgramData",
+    "usr",
+    "usr/local",
+    "etc",
+];
+
+/// Windows drive directories whose whole subtree is refused as a scan target.
+/// JS parity: `WINDOWS_DRIVE_PREFIX_ROOTS` in `guardrails.ts`.
+const WINDOWS_DRIVE_PREFIX_ROOTS: &[&str] = &["Windows"];
+
 fn prefix_blocked_exceptions() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -331,7 +351,11 @@ fn prefix_blocked_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         (b'A'..=b'Z')
-            .map(|drive| PathBuf::from(format!("{}:\\Windows", drive as char)))
+            .flat_map(|drive| {
+                WINDOWS_DRIVE_PREFIX_ROOTS
+                    .iter()
+                    .map(move |relative| PathBuf::from(format!("{}:\\{relative}", drive as char)))
+            })
             .collect()
     }
     #[cfg(not(windows))]
@@ -410,15 +434,13 @@ fn blocked_roots() -> HashSet<PathBuf> {
             let letter = drive as char;
             let root = format!("{letter}:\\");
             roots.insert(PathBuf::from(&root));
-            roots.insert(PathBuf::from(format!("{root}Windows")));
-            roots.insert(PathBuf::from(format!("{root}Program Files")));
-            roots.insert(PathBuf::from(format!("{root}Program Files (x86)")));
-            roots.insert(PathBuf::from(format!("{root}Users")));
-            roots.insert(PathBuf::from(format!("{root}ProgramData")));
-            // MSYS/Git-for-Windows layouts put real system trees here.
-            roots.insert(PathBuf::from(format!("{root}usr")));
-            roots.insert(PathBuf::from(format!("{root}usr\\local")));
-            roots.insert(PathBuf::from(format!("{root}etc")));
+            for relative in WINDOWS_DRIVE_EXACT_ROOTS
+                .iter()
+                .chain(WINDOWS_DRIVE_PREFIX_ROOTS.iter())
+            {
+                let win_relative = relative.replace('/', "\\");
+                roots.insert(PathBuf::from(format!("{root}{win_relative}")));
+            }
         }
     }
 
@@ -430,6 +452,167 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     // passwd/registry fallback - so $HOME-unset scans still get home-dir
     // protection. JS parity.
     std::env::home_dir()
+}
+
+fn resolve_guardrail_path(cleaned: &str) -> PathBuf {
+    #[cfg(windows)]
+    if is_windows_absolute(cleaned) {
+        return PathBuf::from(normalize_windows_lexical(cleaned));
+    }
+    if Path::new(cleaned).is_absolute() {
+        return normalize_path(cleaned);
+    }
+    // Relative input is absolutized against cwd first - otherwise a relative
+    // targetDir would be checked against absolute blocked roots and pass.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    normalize_path(&cwd.join(cleaned).to_string_lossy())
+}
+
+/// Collapse `.`, `..`, and repeated separators. `/` and `\` both split.
+fn collapse_separators(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in path.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            out.pop();
+            continue;
+        }
+        out.push(part.to_owned());
+    }
+    out
+}
+
+fn root_parts(root: &str) -> Vec<String> {
+    root.split('/').map(|part| part.to_lowercase()).collect()
+}
+
+fn segments_start_with(segments: &[String], root: &str) -> bool {
+    let parts = root_parts(root);
+    parts.len() <= segments.len()
+        && parts
+            .iter()
+            .zip(segments)
+            .all(|(part, segment)| part == segment)
+}
+
+fn segments_equal(segments: &[String], root: &str) -> bool {
+    let parts = root_parts(root);
+    parts.len() == segments.len()
+        && parts
+            .iter()
+            .zip(segments)
+            .all(|(part, segment)| part == segment)
+}
+
+/// Lowercased path below a WSL drvfs mount `/mnt/<letter>`, or `None` when
+/// `segments` is not that mount. One ASCII letter, so `/mnt/data` and
+/// `/mnt/wsl` stay ordinary Linux paths. drvfs is case-insensitive.
+pub(crate) fn wsl_drive_relative_segments(segments: &[String]) -> Option<Vec<String>> {
+    if segments.len() < 2 || !segments[0].eq_ignore_ascii_case("mnt") {
+        return None;
+    }
+    let drive = segments[1].as_bytes();
+    if drive.len() != 1 || !drive[0].is_ascii_alphabetic() {
+        return None;
+    }
+    Some(
+        segments[2..]
+            .iter()
+            .map(|segment| segment.to_lowercase())
+            .collect(),
+    )
+}
+
+/// True for a WSL mount of a Windows system root. `/mnt/<letter>/Windows` is
+/// the whole tree. The drive root and the other protected Windows roots are
+/// exact-match, so `/mnt/c/Users/<name>/Projects` stays scannable.
+pub(crate) fn is_wsl_windows_protected_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.is_empty() || !is_sep(bytes[0]) {
+        return false;
+    }
+    let Some(relative) = wsl_drive_relative_segments(&collapse_separators(path)) else {
+        return false;
+    };
+    // `/mnt/c` is two segments, so the depth rule would allow scanning the
+    // whole Windows drive. The drive root is a protected root on Windows.
+    if relative.is_empty() {
+        return true;
+    }
+    WINDOWS_DRIVE_PREFIX_ROOTS
+        .iter()
+        .any(|root| segments_start_with(&relative, root))
+        || WINDOWS_DRIVE_EXACT_ROOTS
+            .iter()
+            .any(|root| segments_equal(&relative, root))
+}
+
+#[cfg(windows)]
+fn is_windows_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && is_sep(bytes[2]) {
+        return true;
+    }
+    // A leading `\\` or `//` that is not itself a device/verbatim prefix.
+    bytes.len() >= 3
+        && is_sep(bytes[0])
+        && is_sep(bytes[1])
+        && !is_sep(bytes[2])
+        && bytes[2] != b'?'
+        && bytes[2] != b'.'
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_lexical(input: &str) -> String {
+    if let Some((server, share, tail)) = split_unc(input) {
+        let parts = collapse_separators(tail);
+        let head = format!("\\\\{server}\\{share}");
+        if parts.is_empty() {
+            return head;
+        }
+        return format!("{head}\\{}", parts.join("\\"));
+    }
+    if let Some((drive, tail)) = split_drive(input) {
+        let parts = collapse_separators(tail);
+        if parts.is_empty() {
+            return format!("{drive}\\");
+        }
+        return format!("{drive}\\{}", parts.join("\\"));
+    }
+    collapse_separators(input).join("\\")
+}
+
+/// Strip device/verbatim prefixes, then lexically normalize. JS parity:
+/// `normalizeWindowsGuardrailPath`.
+#[cfg(test)]
+fn normalize_windows_guardrail_path(input: &str) -> String {
+    normalize_windows_lexical(&strip_verbatim_str_for(input, true))
+}
+
+#[cfg(any(windows, test))]
+fn split_unc(input: &str) -> Option<(&str, &str, &str)> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 2 || !is_sep(bytes[0]) || !is_sep(bytes[1]) {
+        return None;
+    }
+    let mut parts = input[2..].splitn(3, ['/', '\\']);
+    let server = parts.next()?;
+    let share = parts.next()?;
+    if server.is_empty() || share.is_empty() {
+        return None;
+    }
+    Some((server, share, parts.next().unwrap_or("")))
+}
+
+#[cfg(any(windows, test))]
+fn split_drive(input: &str) -> Option<(&str, &str)> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || !is_sep(bytes[2]) {
+        return None;
+    }
+    Some((&input[..2], &input[3..]))
 }
 
 fn normalize_path(path: &str) -> PathBuf {
@@ -496,6 +679,29 @@ pub fn is_protected_project_name(name: &str) -> bool {
     lower == ".env"
         || lower.starts_with(".env.")
         || PROTECTED_PROJECT_NAMES.contains(&lower.as_str())
+}
+
+#[cfg(test)]
+fn is_windows_protected_spelling(input: &str) -> bool {
+    let normalized = normalize_windows_guardrail_path(input);
+    let bytes = normalized.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
+    }
+    let relative = &normalized[3..];
+    if relative.is_empty() {
+        return true;
+    }
+    let segments: Vec<String> = relative
+        .split('\\')
+        .map(|segment| segment.to_lowercase())
+        .collect();
+    WINDOWS_DRIVE_PREFIX_ROOTS
+        .iter()
+        .any(|root| segments_start_with(&segments, root))
+        || WINDOWS_DRIVE_EXACT_ROOTS
+            .iter()
+            .any(|root| segments_equal(&segments, root))
 }
 
 #[cfg(test)]
@@ -599,35 +805,165 @@ mod tests {
             r"\\?\C:\Windows\System32",
             r"\\?\c:\windows\winsxs",
             r"\\?\C:\",
+            r"\\.\C:\Windows",
+            r"\\.\C:\Windows\",
+            r"\\.\C:\Windows\System32\..",
+            "//./C:/windows/system32",
+            "//./C:/Windows/System32/../..",
+            r"\\.\D:\Program Files",
+            r"\\.\C:\Users",
         ] {
             assert!(assert_safe_cwd(path).is_err(), "{path} should be refused");
         }
         assert!(assert_safe_cwd(r"C:\WindowsBackup\project").is_ok());
         assert!(assert_safe_cwd(r"\\?\C:\Projects\myapp").is_ok());
+        assert!(assert_safe_cwd(r"\\.\C:\Projects\myapp").is_ok());
+        assert!(assert_safe_cwd("//./C:/dev/app").is_ok());
+        assert!(assert_safe_cwd(r"\\.\C:\Users\me\proj").is_ok());
     }
 
     #[test]
-    fn strip_verbatim_handles_windows_drive_and_unc_and_noop_on_posix() {
-        assert_eq!(
-            strip_verbatim_str_for(r"\\?\C:\Windows\System32", true),
-            r"C:\Windows\System32"
-        );
-        assert_eq!(
-            strip_verbatim_str_for("//?/C:/Windows/System32", true),
-            "C:/Windows/System32"
-        );
-        assert_eq!(
-            strip_verbatim_str_for(r"\\?\UNC\server\share\dir", true),
-            r"\\server\share\dir"
-        );
-        assert_eq!(
-            strip_verbatim_str_for(r"\\?\unc\server\share\dir", true),
-            r"\\server\share\dir"
-        );
-        assert_eq!(
-            strip_verbatim_str_for(r"\\?\C:\Windows", false),
-            r"\\?\C:\Windows"
-        );
+    fn strip_verbatim_handles_device_namespace_drive_unc_and_noop_on_posix() {
+        let cases = [
+            (r"\\?\C:\Windows\System32", true, r"C:\Windows\System32"),
+            ("//?/C:/Windows/System32", true, "C:/Windows/System32"),
+            (r"\\?\UNC\server\share\dir", true, r"\\server\share\dir"),
+            (r"\\?\unc\server\share\dir", true, r"\\server\share\dir"),
+            (r"\\?\C:\Windows", false, r"\\?\C:\Windows"),
+            (r"\\.\C:\Windows\System32", true, r"C:\Windows\System32"),
+            ("//./C:/Windows/System32", true, "C:/Windows/System32"),
+            (r"\\.\UNC\server\share\dir", true, r"\\server\share\dir"),
+            ("//./unc/server/share/dir", true, r"\\server/share/dir"),
+            (r"\\.\C:\Windows", false, r"\\.\C:\Windows"),
+            (r"C:\Windows", true, r"C:\Windows"),
+        ];
+        for (input, windows, stripped) in cases {
+            assert_eq!(
+                strip_verbatim_str_for(input, windows),
+                stripped,
+                "{input} windows={windows}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_and_verbatim_spellings_normalize_before_the_windows_root_check() {
+        let cases = [
+            (r"\\?\C:\Windows\System32", r"C:\Windows\System32", true),
+            ("//?/C:/Windows/System32", r"C:\Windows\System32", true),
+            (r"\\?\UNC\server\share\dir", r"\\server\share\dir", false),
+            (r"\\?\unc\Server\Share\dir\..\", r"\\Server\Share", false),
+            (r"\\.\C:\Windows\System32", r"C:\Windows\System32", true),
+            ("//./c:/windows/system32", r"c:\windows\system32", true),
+            (r"\\.\c:\Windows\System32\..\", r"c:\Windows", true),
+            ("//./C:/Windows/System32/../..", r"C:\", true),
+            (r"\\.\UNC\server\share\dir", r"\\server\share\dir", false),
+            ("//./unc/Server/Share/Windows/..", r"\\Server\Share", false),
+            (r"\\?\C:\Windows\", r"C:\Windows", true),
+            (
+                r"\\.\C:\WindowsBackup\project",
+                r"C:\WindowsBackup\project",
+                false,
+            ),
+            (r"\\.\C:\Projects\myapp", r"C:\Projects\myapp", false),
+            (r"\\.\C:\Program Files\", r"C:\Program Files", true),
+            (r"\\.\C:\Program Files\App", r"C:\Program Files\App", false),
+            (
+                r"\\.\C:\Program Files (x86)",
+                r"C:\Program Files (x86)",
+                true,
+            ),
+            (r"\\.\D:\Users", r"D:\Users", true),
+            (r"\\.\D:\Users\me\proj", r"D:\Users\me\proj", false),
+            (r"\\.\C:\usr\local", r"C:\usr\local", true),
+            (r"\\.\C:\usr\local\src", r"C:\usr\local\src", false),
+            (r"\\.\C:\usr", r"C:\usr", true),
+            (r"\\.\C:\etc", r"C:\etc", true),
+            (r"\\.\C:\etc\project", r"C:\etc\project", false),
+            (r"C:\Windows\..\Users\me", r"C:\Users\me", false),
+            ("C:/windows/system32/../..", r"C:\", true),
+            (r"\\?\c:\windows\winsxs", r"c:\windows\winsxs", true),
+        ];
+        for (input, normalized, protected) in cases {
+            assert_eq!(
+                normalize_windows_guardrail_path(input),
+                normalized,
+                "{input}"
+            );
+            assert_eq!(is_windows_protected_spelling(input), protected, "{input}");
+        }
+    }
+
+    #[test]
+    fn wsl_windows_system_roots_match_case_insensitively() {
+        let cases = [
+            ("/mnt/c/Windows", true),
+            ("/mnt/c/Windows/", true),
+            ("/mnt/C/windows/System32", true),
+            ("/MNT/c/WINDOWS/WinSxS", true),
+            ("/mnt/c/Users/../Windows/System32", true),
+            ("/mnt/c/Windows/System32/..", true),
+            ("/mnt/c/Windows/../Users/me/proj", false),
+            ("/mnt/c", true),
+            ("/mnt/c/", true),
+            ("/mnt/d", true),
+            ("/mnt/c/Program Files", true),
+            ("/mnt/c/Program Files/", true),
+            ("/mnt/c/program files/App", false),
+            ("/mnt/c/Program Files (x86)", true),
+            ("/mnt/c/Users", true),
+            ("/mnt/c/Users/me/proj", false),
+            ("/mnt/c/ProgramData", true),
+            ("/mnt/c/usr", true),
+            ("/mnt/c/usr/local", true),
+            ("/mnt/c/usr/local/src", false),
+            ("/mnt/c/usr/bin", false),
+            ("/mnt/c/etc", true),
+            ("/mnt/c/etc/project", false),
+            ("/mnt/c/WindowsBackup/project", false),
+            ("/mnt/c/Windows.old/project", false),
+            ("/mnt/c/dev/app", false),
+            ("/mnt/data/Windows", false),
+            ("/mnt/wsl/Windows", false),
+            ("/mnt/cc/Windows", false),
+            ("/media/c/Windows", false),
+            (r"\mnt\c\Windows\System32", true),
+            (r"/mnt/c\Users\..\Windows", true),
+            ("/mnt//c///Windows/", true),
+            ("/etc/mnt/c/Windows", false),
+            ("/mnt/c/../../etc", false),
+        ];
+        for (path, protected) in cases {
+            assert_eq!(is_wsl_windows_protected_path(path), protected, "{path}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wsl_windows_system_roots_are_refused_and_project_mounts_stay_scannable() {
+        for path in [
+            "/mnt/c/Windows",
+            "/mnt/c/WINDOWS/System32",
+            "/mnt/d/Program Files",
+            "/mnt/c",
+            "/mnt/c/Users",
+            "/mnt/c/Users/../Windows",
+            "/MNT/c/windows/",
+        ] {
+            assert!(assert_safe_cwd(path).is_err(), "{path} should be refused");
+        }
+        for path in [
+            "/mnt/c/Users/me/proj",
+            "/mnt/c/dev/app",
+            "/mnt/c/WindowsBackup/project",
+            "/mnt/c/program files/App",
+            "/mnt/data/projects/app",
+            "/mnt/c/usr/bin",
+            "/mnt/c/etc/project",
+        ] {
+            assert!(assert_safe_cwd(path).is_ok(), "{path} should be allowed");
+        }
+        assert!(assert_safe_cwd("/mnt/c/../../etc").is_err());
     }
 
     #[test]
