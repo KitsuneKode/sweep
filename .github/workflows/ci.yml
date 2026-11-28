@@ -326,7 +326,7 @@ jobs:
 
       - name: Qualify forced host death at the deletion boundary
         shell: bash
-        run: python3 scripts/qualify-apply-host-death.py --engine both --files 30000
+        run: python3 scripts/qualify-apply-host-death.py --engine both --files 2048
 
       - name: Install local tarballs and verify owned scan-save-apply
         run: bun run scripts/smoke-package.ts --online

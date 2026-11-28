@@ -39,3 +39,7 @@ harness = true
 
 [lints]
 workspace = true
+
+[features]
+# Qualification-only deterministic pause. Never enabled for packaged engines.
+fault-injection = []

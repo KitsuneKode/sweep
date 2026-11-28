@@ -82,6 +82,25 @@ fn terminal_safe(text: &str) -> String {
     output
 }
 
+#[cfg(feature = "fault-injection")]
+fn fault_injection_pause_after_deleted(deleted_count: u64) {
+    let after = std::env::var("SWEEP_TEST_PAUSE_AFTER_DELETED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok());
+    let pause_ms = std::env::var("SWEEP_TEST_PAUSE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok());
+    if after == Some(deleted_count) {
+        if let Some(pause_ms) = pause_ms.filter(|ms| *ms > 0 && *ms <= 30_000) {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+#[inline(always)]
+fn fault_injection_pause_after_deleted(_deleted_count: u64) {}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("error: {}", terminal_safe(&err.message));
@@ -1427,6 +1446,7 @@ fn run_apply_controlled_inner() -> Result<(), CliFailure> {
         control.store(true, Ordering::Release);
     });
     let mut last_activity_at = std::time::Instant::now();
+    let mut deleted_candidates = 0u64;
     let report = apply_plan_controlled_with_activity(
         &request.plan,
         cancelled,
@@ -1443,6 +1463,8 @@ fn run_apply_controlled_inner() -> Result<(), CliFailure> {
             {
                 cancelled.store(true, Ordering::Release);
             }
+            deleted_candidates = deleted_candidates.saturating_add(1);
+            fault_injection_pause_after_deleted(deleted_candidates);
         },
         request.max_size_bytes,
         &mut |id, completed, total| {
