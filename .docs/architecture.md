@@ -355,14 +355,17 @@ something apply treats as reusable.
 
 Registration scan-and-insert is serialized by an atomic `mkdir` registry
 mutex (`O_EXCL` directory creation). Session lock directories and owner
-records are created exclusively, and owner updates replace `owner.json` by
-atomic rename followed by directory sync where the platform supports it. The
-registry mutex is held only for the small overlap scan and insertion critical
-section. Device/inode lineage and, on Linux, best-effort mount-table source
-paths detect bind-mount or volume aliases even when a subtree appears at a
-disjoint canonical pathname. This protocol assumes local or POSIX-like
-filesystem atomicity; network filesystems with weak `mkdir`/rename semantics
-are outside the guarantee even though owner records still fail closed.
+records are created exclusively, session IDs must be single safe path
+segments, and owner updates replace `owner.json` by atomic rename followed by
+directory sync where the platform supports it. If owner creation fails after
+the session directory is created, the empty directory is removed. The registry
+mutex is held only for the small overlap scan and insertion critical section.
+Device/inode lineage excludes zero placeholders. On Linux, mount-table source
+paths cover both a target inside a bind mount and bind mounts inside the
+target tree; a user-namespace regression proves the disjoint-path descendant
+case. This remains best-effort evidence for local mounts: network filesystems
+with weak `mkdir`/rename semantics or incomplete mount identity are outside
+the guarantee even though owner records still fail closed.
 
 Overlap is evaluated against canonical targets, not path spelling. Exact,
 ancestor, and descendant canonical paths conflict across different config
@@ -373,15 +376,19 @@ zero inode identities never match. Disjoint roots are admitted concurrently.
 
 Every owner record carries a machine identity, boot identity, uid, pid,
 process-start evidence where the platform exposes it, executable path, journal
-path, target identity, and creation time. Linux uses machine-id, boot_id,
-`/proc` start ticks, and executable identity. macOS uses the I/O platform UUID,
-boot time when available, process start time, and the process text-image path;
-Windows uses the machine GUID, boot time when available, process start time,
-and process image path. A live owner is reported only when those start and
-image proofs match; otherwise proof remains uncertain. A hostname fallback is forensic metadata only and never proves a
-shared-filesystem lock is local. Before a native destructive child receives
-input, the host synchronously records its pid, start evidence, and executable
-in the owner record; failure to record kills the child before input.
+path, target identity, and creation time. Machine and boot evidence is read
+from kernel/OS sources only; environment variables cannot override it in any
+build. Linux uses machine-id, boot_id, `/proc` start ticks, and executable
+identity. macOS uses the I/O platform UUID, boot time when available, process
+start time, and the process text-image path; Windows uses the machine GUID,
+boot time when available, process start time, and process image path. A live
+owner or destructive child is reported only when its start and image proofs
+match; otherwise proof remains uncertain. A hostname fallback is forensic
+metadata only and never proves a shared-filesystem lock is local. Before a
+native destructive child receives input, the host synchronously records its
+pid, start evidence, and executable in the owner record; failure to record
+kills the child before input. If spawn identity verification cannot obtain a
+pid, no request is written to the child.
 
 There is no automatic stale-lock deletion. `sweep apply-unlock` is the explicit
 user action. It removes a lock only when the owner is proven gone on the same
@@ -389,8 +396,16 @@ strong machine identity and user: a known boot boundary, an in-process JS owner
 whose pid is absent, a non-destructive registry owner whose pid is absent, or a
 Rust owner whose host pid and every registered destructive child pid are absent.
 Live, suspended, cross-host, different-user, reused/uncertain pid, malformed,
-and unregistered-native-owner cases are kept. The command reports kept locks
-and exits as a warning when uncertainty remains.
+and unregistered-native-owner cases are kept. Proven deletion is a
+compare-and-delete tombstone rename: the exact directory inode and owner
+identity are re-verified after the atomic rename, and changed or replacement
+locks are restored rather than deleted. Incomplete session or registry lock
+directories whose owner is missing/invalid become removable only after a
+30-second acquire grace age, using the same tombstone protocol. The command
+reports kept locks and exits as a warning when uncertainty remains. Windows
+symlink/junction overlap is documented but platform execution coverage remains
+limited because NTFS junction semantics differ from POSIX symlinks and the
+suspended-owner test is Unix-signal-specific.
 
 ### History
 

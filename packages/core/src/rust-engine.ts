@@ -494,7 +494,16 @@ async function runEngineAsync(
     detached: options.cooperativeApply === true && process.platform !== "win32",
   });
 
-  if (options.verifySpawned && proc.pid !== undefined) {
+  if (options.verifySpawned) {
+    if (proc.pid === undefined) {
+      // Do not write a destructive request to a process whose image cannot be
+      // re-checked. Nothing has been written to stdin at this point.
+      proc.on("error", () => {});
+      proc.stdin.on("error", () => {});
+      proc.kill("SIGKILL");
+      proc.stdin.destroy();
+      throw new Error("rust engine process id unavailable for identity verification");
+    }
     try {
       options.verifySpawned(proc.pid);
     } catch (error) {

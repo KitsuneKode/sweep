@@ -77,7 +77,6 @@ let detectedHostId: string | undefined;
 let detectedBootId: string | undefined;
 
 function hostId(): string {
-  if (process.env.SWEEP_APPLY_HOST_ID) return process.env.SWEEP_APPLY_HOST_ID;
   if (detectedHostId) return detectedHostId;
   for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
     try {
@@ -116,7 +115,6 @@ function strongHostId(value: string): boolean {
 }
 
 function bootId(): string {
-  if (process.env.SWEEP_APPLY_BOOT_ID) return process.env.SWEEP_APPLY_BOOT_ID;
   if (detectedBootId) return detectedBootId;
   try {
     const value = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -492,14 +490,18 @@ function mountSourcesFor(canonical: string): string[] {
     if (fields.length < 5) continue;
     const root = decodeMountInfoPath(fields[3]!);
     const mountPoint = decodeMountInfoPath(fields[4]!);
-    if (
-      !mountPoint.startsWith("/") ||
-      !(canonical === mountPoint || pathInside(canonical, mountPoint))
-    )
-      continue;
-    const suffix = relative(mountPoint, canonical);
-    const source = join("/", root, suffix);
-    if (source !== canonical) sources.add(source);
+    if (!mountPoint.startsWith("/")) continue;
+    // If the target is inside this mount, map it back into the mount source.
+    // If this mount is inside the target, the deletion will traverse the
+    // mount, so retain the source root conservatively as overlap evidence.
+    if (canonical === mountPoint || pathInside(canonical, mountPoint)) {
+      const suffix = relative(mountPoint, canonical);
+      const source = join("/", root, suffix);
+      if (source !== canonical) sources.add(source);
+    } else if (pathInside(mountPoint, canonical)) {
+      const source = join("/", root);
+      if (source !== canonical) sources.add(source);
+    }
   }
   return [...sources].slice(0, 64);
 }
@@ -563,33 +565,15 @@ function proveOwner(owner: ApplyOwnerIdentity): "running" | "not_found" | "unkno
   const ownerPid = pidState(owner.pid);
   if (ownerPid === "unknown") return "unknown";
   if (ownerPid === "live") {
-    if (process.platform === "linux") {
-      if (
-        owner.processStartTicks === undefined ||
-        processStartTicks(owner.pid) !== owner.processStartTicks
+    if (
+      processIdentityMatches(
+        owner.pid,
+        owner.processStartTicks,
+        owner.processStartTime,
+        owner.executable,
       )
-        return "unknown";
-      try {
-        if (realpathSync(`/proc/${owner.pid}/exe`) !== owner.executable) return "unknown";
-      } catch {
-        return "unknown";
-      }
+    )
       return "running";
-    }
-    if (process.platform === "darwin" || process.platform === "win32") {
-      // These platforms have no /proc, but both expose a process creation
-      // timestamp and image path through their process-information APIs. The
-      // owner and verification use the same opaque timestamp representation;
-      // exact equality plus the executable image defeats ordinary PID reuse
-      // without ever treating an unprovable process as gone.
-      if (
-        owner.processStartTime === undefined ||
-        processStartTime(owner.pid) !== owner.processStartTime ||
-        processExecutable(owner.pid) !== owner.executable
-      )
-        return "unknown";
-      return "running";
-    }
     // Without a portable start-time/executable proof, a live pid is only an
     // observation. It is never enough for automatic or guided stale removal.
     return "unknown";
@@ -606,7 +590,18 @@ function proveOwner(owner: ApplyOwnerIdentity): "running" | "not_found" | "unkno
   let uncertainChild = false;
   for (const child of owner.childProcesses) {
     const state = pidState(child.pid);
-    if (state === "live") return "running";
+    if (state === "live") {
+      if (
+        processIdentityMatches(
+          child.pid,
+          child.processStartTicks,
+          child.processStartTime,
+          child.executable,
+        )
+      )
+        return "running";
+      uncertainChild = true;
+    }
     if (state === "unknown") uncertainChild = true;
   }
   return uncertainChild ? "unknown" : "not_found";
@@ -632,6 +627,35 @@ function pause(ms: number): void {
   Atomics.wait(new Int32Array(buffer), 0, 0, ms);
 }
 
+function assertSafeSessionSegment(sessionId: string): void {
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(sessionId) || sessionId === "." || sessionId === "..")
+    throw new GuardrailError("Apply session id is not a single safe path segment");
+}
+
+function processIdentityMatches(
+  pid: number,
+  startTicks: number | undefined,
+  startTime: string | undefined,
+  executable: string,
+): boolean {
+  if (process.platform === "linux") {
+    if (startTicks === undefined || processStartTicks(pid) !== startTicks) return false;
+    try {
+      return realpathSync(`/proc/${pid}/exe`) === executable;
+    } catch {
+      return false;
+    }
+  }
+  if (process.platform === "darwin" || process.platform === "win32") {
+    return (
+      startTime !== undefined &&
+      processStartTime(pid) === startTime &&
+      processExecutable(pid) === executable
+    );
+  }
+  return false;
+}
+
 /** Acquire a canonical-root apply lease. Registration scan+insert is atomic
  * under an O_EXCL directory mutex; crashed or malformed locks fail closed. */
 export function acquireApplyAuthority(
@@ -640,6 +664,7 @@ export function acquireApplyAuthority(
   journalPath: string,
   engineBackend?: "js" | "rust",
 ): ApplyAuthorityLease {
+  assertSafeSessionSegment(sessionId);
   const root = applyAuthorityDir();
   ensurePrivateDir(root);
   const sessions = join(root, "sessions");
@@ -651,8 +676,10 @@ export function acquireApplyAuthority(
   if (engineBackend) owner.engineBackend = engineBackend;
   owner.targetDir = planTarget;
   owner.canonicalTarget = canonical;
-  owner.targetDevice = String(targetMeta.dev);
-  owner.targetInode = String(targetMeta.ino);
+  if (String(targetMeta.dev) !== "0" && String(targetMeta.ino) !== "0") {
+    owner.targetDevice = String(targetMeta.dev);
+    owner.targetInode = String(targetMeta.ino);
+  }
   owner.targetLineage = lineageFor(canonical);
   owner.mountSources = mountSourcesFor(canonical);
 
@@ -694,7 +721,14 @@ export function acquireApplyAuthority(
     }
     const lockPath = join(sessions, `${sessionId}.lock`);
     mkdirSync(lockPath, { mode: 0o700 });
-    writeOwnerAtomic(lockPath, owner);
+    try {
+      writeOwnerAtomic(lockPath, owner);
+    } catch (error) {
+      try {
+        rmdirSync(lockPath);
+      } catch {}
+      throw error;
+    }
     return {
       sessionId,
       lockPath,
@@ -739,45 +773,63 @@ export function acquireApplyAuthority(
   }
 }
 
-function removeProvenLockDir(lock: ApplyAuthorityLock): void {
-  if (!lock.owner) throw new GuardrailError("Cannot remove a lock without an owner record");
-  // Claim the exact directory before deleting it. A fixed mkdir is atomic and
-  // excludes concurrent sweep cleanups. While it exists no cooperative holder
-  // can remove and replace the directory; after claiming it, re-read the owner
-  // identity so a replacement that won the race before the claim is not deleted.
-  const claim = join(lock.path, ".cleanup.lock");
-  try {
-    mkdirSync(claim, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
-      throw new GuardrailError("another stale-lock cleanup is in progress");
-    throw error;
+const incompleteLockGraceMs = 30_000;
+
+function removeLockContentsAndDir(path: string): void {
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    const entryPath = join(path, entry.name);
+    if (entry.isFile() || entry.isSymbolicLink()) unlinkSync(entryPath);
+    else if (entry.isDirectory() && entry.name === ".cleanup.lock") rmdirSync(entryPath);
+    else throw new GuardrailError(`unexpected lock entry ${entry.name}`);
   }
-  let removeClaim = true;
+  rmdirSync(path);
+}
+
+/** Compare-and-delete a lock through an atomic sibling tombstone rename. The
+ * original directory inode is re-verified after the rename; a replacement or
+ * changed owner is restored instead of deleted. */
+function removeLockByTombstone(lock: ApplyAuthorityLock, requireOwner: boolean): void {
+  const before = lstatSync(lock.path, { bigint: true });
+  if (!before.isDirectory() || before.isSymbolicLink())
+    throw new GuardrailError("unsafe lock directory");
+  const tombstone = `${lock.path}.tombstone-${randomUUID()}`;
+  renameSync(lock.path, tombstone);
+  let restore = true;
   try {
-    const current = validOwner(JSON.parse(readFileSync(join(lock.path, ownerFile), "utf8")));
-    if (
-      !current ||
-      current.sessionId !== lock.owner.sessionId ||
-      current.createdAt !== lock.owner.createdAt ||
-      current.pid !== lock.owner.pid
-    )
-      throw new GuardrailError("owner changed during stale-lock cleanup");
-    for (const entry of readdirSync(lock.path, { withFileTypes: true })) {
-      if (entry.name === ".cleanup.lock") continue;
-      if (!entry.isFile()) throw new Error(`unexpected non-file entry ${entry.name}`);
-      unlinkSync(join(lock.path, entry.name));
+    const current = lstatSync(tombstone, { bigint: true });
+    if (current.dev !== before.dev || current.ino !== before.ino)
+      throw new GuardrailError("lock identity changed during cleanup");
+    if (requireOwner) {
+      if (!lock.owner) throw new GuardrailError("missing proven owner");
+      const parsed: unknown = JSON.parse(readFileSync(join(tombstone, ownerFile), "utf8"));
+      const currentOwner = validOwner(parsed);
+      if (
+        !currentOwner ||
+        currentOwner.sessionId !== lock.owner.sessionId ||
+        currentOwner.createdAt !== lock.owner.createdAt ||
+        currentOwner.pid !== lock.owner.pid
+      )
+        throw new GuardrailError("owner changed during stale-lock cleanup");
     }
-    rmdirSync(claim);
-    removeClaim = false;
-    rmdirSync(lock.path);
+    removeLockContentsAndDir(tombstone);
+    restore = false;
   } finally {
-    if (removeClaim) {
+    if (restore) {
       try {
-        rmdirSync(claim);
-      } catch {}
+        if (!existsSync(lock.path)) renameSync(tombstone, lock.path);
+      } catch {
+        // Leave the tombstone for inspection; a replacement or restoration
+        // failure must never be interpreted as permission to delete it.
+      }
     }
   }
+}
+
+function removeIncompleteLockDir(lock: ApplyAuthorityLock): void {
+  const stat = lstatSync(lock.path, { bigint: true });
+  if (Date.now() - Number(stat.mtimeMs) < incompleteLockGraceMs)
+    throw new GuardrailError("incomplete lock is too recent to remove safely");
+  removeLockByTombstone(lock, false);
 }
 
 /** Explicit user-requested stale cleanup. Never removes a live, reused,
@@ -790,13 +842,21 @@ export function removeProvenStaleApplyLocks(): {
   const kept: Array<{ path: string; reason: string }> = [];
   for (const lock of listApplyAuthorityLocks()) {
     if (!lock.owner) {
-      kept.push({ path: lock.path, reason: lock.detail ?? "invalid owner" });
+      try {
+        removeIncompleteLockDir(lock);
+        removed.push(lock.path);
+      } catch (error) {
+        kept.push({
+          path: lock.path,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
       continue;
     }
     const proof = proveOwner(lock.owner);
     if (proof === "not_found") {
       try {
-        removeProvenLockDir(lock);
+        removeLockByTombstone(lock, true);
         removed.push(lock.path);
       } catch (error) {
         kept.push({

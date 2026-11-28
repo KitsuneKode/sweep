@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -9,11 +9,13 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  acquireApplyAuthority,
   applyAuthorityDir,
   removeProvenStaleApplyLocks,
   type ApplyOwnerIdentity,
@@ -271,16 +273,17 @@ test("a known reboot boundary permits guided takeover but a different host does 
   await crashed.exit();
   let lock = onlyOwner(root);
   lock.owner.bootId = randomUUID();
-  lock.owner.pid = process.pid;
   writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
   expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
 
-  const foreign = spawnHolder(root, target, { SWEEP_APPLY_HOST_ID: "different-host" });
+  const foreign = spawnHolder(root, target);
   await foreign.acquired();
   foreign.kill("SIGKILL");
   await foreign.exit();
   lock = onlyOwner(root);
-  expect(lock.owner.hostId).toBe("different-host");
+  lock.owner.hostId = "machine:different-host";
+  writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
+  expect(lock.owner.hostId).toBe("machine:different-host");
   const result = removeProvenStaleApplyLocks();
   expect(result.removed).toHaveLength(0);
   expect(result.kept[0]?.path).toBe(lock.path);
@@ -340,13 +343,25 @@ test("a rust owner is removable only after every registered destructive child is
     lock.owner.childProcesses = [
       {
         pid: liveChild.pid!,
+        ...(process.platform === "linux"
+          ? {
+              processStartTicks: Number(
+                readFileSync(`/proc/${liveChild.pid!}/stat`, "utf8")
+                  .slice(readFileSync(`/proc/${liveChild.pid!}/stat`, "utf8").lastIndexOf(") ") + 2)
+                  .trim()
+                  .split(/\s+/)[19],
+              ),
+            }
+          : {}),
         executable: process.execPath,
         recordedAt: new Date().toISOString(),
       },
     ];
     writeFileSync(join(lock.path, "owner.json"), JSON.stringify(lock.owner));
     expect(removeProvenStaleApplyLocks().removed).toHaveLength(0);
-    expect(removeProvenStaleApplyLocks().kept[0]?.reason).toBe("owner is live");
+    expect(removeProvenStaleApplyLocks().kept[0]?.reason).toBe(
+      process.platform === "linux" ? "owner is live" : "owner proof is uncertain",
+    );
   } finally {
     liveChild.kill("SIGKILL");
     await new Promise((resolve) => liveChild.once("close", resolve));
@@ -371,7 +386,84 @@ test("changed uid and malformed owner records remain conservative", async () => 
   expect(() => beginApplySession(plan, "js")).toThrow(/overlaps this canonical target/);
 
   writeFileSync(join(lock.path, "owner.json"), "not json");
-  const result = removeProvenStaleApplyLocks();
-  expect(result.removed).toHaveLength(0);
-  expect(result.kept[0]?.reason).toContain("owner");
+  const recent = removeProvenStaleApplyLocks();
+  expect(recent.removed).toHaveLength(0);
+  expect(recent.kept[0]?.reason).toContain("too recent");
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(lock.path, oldTime, oldTime);
+  expect(removeProvenStaleApplyLocks().removed).toEqual([lock.path]);
 }, 10_000);
+
+test("session ids cannot escape the sessions directory as path segments", async () => {
+  const root = fixture();
+  const target = join(root, "project");
+  await planFor(target);
+  expect(() =>
+    acquireApplyAuthority(target, "../hidden", join(root, "journal.jsonl"), "js"),
+  ).toThrow(/safe path segment/);
+});
+
+test("apply-unlock tombstones stale incomplete session and registry locks after the grace age", () => {
+  const root = fixture();
+  const authority = join(root, "authority");
+  const sessions = join(authority, "sessions");
+  const sessionLock = join(sessions, "incomplete.lock");
+  const registryLock = join(authority, "registry.lock");
+  mkdirSync(sessionLock, { recursive: true });
+  mkdirSync(registryLock, { recursive: true });
+  const recent = removeProvenStaleApplyLocks();
+  expect(recent.removed).toHaveLength(0);
+  expect(recent.kept.length).toBe(2);
+  const oldTime = new Date(Date.now() - 31_000);
+  utimesSync(sessionLock, oldTime, oldTime);
+  utimesSync(registryLock, oldTime, oldTime);
+  const result = removeProvenStaleApplyLocks();
+  expect(result.removed.sort()).toEqual([registryLock, sessionLock].sort());
+  expect(existsSync(sessionLock)).toBe(false);
+  expect(existsSync(registryLock)).toBe(false);
+});
+
+test.skipIf(process.platform !== "linux")(
+  "a bind-mounted descendant conflicts across disjoint canonical paths in a user namespace",
+  () => {
+    const root = fixture();
+    const target = join(root, "work");
+    const alias = join(root, "alias");
+    mkdirSync(join(target, "project"), { recursive: true });
+    mkdirSync(alias);
+    const helper = join(root, "bind-overlap-helper.ts");
+    writeFileSync(
+      helper,
+      `import { execFileSync } from "node:child_process";
+import { acquireApplyAuthority } from ${JSON.stringify(join(import.meta.dir, "apply-authority.ts"))};
+const [authority, target, alias] = process.argv.slice(2);
+process.env.SWEEP_APPLY_AUTHORITY_DIR = authority;
+execFileSync("mount", ["--bind", target + "/project", alias]);
+try {
+  const first = acquireApplyAuthority(target, "first-lock", authority + "/first.jsonl", "js");
+  let conflict = false;
+  try {
+    const second = acquireApplyAuthority(alias, "second-lock", authority + "/second.jsonl", "js");
+    second.release();
+  } catch {
+    conflict = true;
+  }
+  first.release();
+  console.log(conflict ? "conflict" : "no-conflict");
+} finally {
+  execFileSync("umount", [alias]);
+}
+`,
+    );
+    const result = spawnSync(
+      "unshare",
+      ["-Urm", process.execPath, helper, join(root, "authority"), target, alias],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT")
+      test.skip("unshare is unavailable");
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("conflict");
+  },
+  10_000,
+);

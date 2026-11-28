@@ -189,6 +189,7 @@ export function beginApplySession(plan: ScanPlan, engine: string, trashDir?: str
 export interface ApplyLockStatus {
   held: boolean;
   lockPath: string;
+  kind?: "registry" | "apply" | "invalid";
   ageMs?: number;
   owner?: { sessionId: string; pid: number; journalPath: string; targetDir: string };
   processStatus?: "running" | "not_found" | "unknown";
@@ -197,28 +198,33 @@ export interface ApplyLockStatus {
 
 /** A diagnostic observation, never permission to remove a lock. PIDs may be
  * reused and a native child may outlive the host recorded in owner.json. */
+export function readApplyLockStatuses(): ApplyLockStatus[] {
+  return listApplyAuthorityLocks().map((applyLock) => {
+    const status: ApplyLockStatus = { held: true, lockPath: applyLock.path, kind: applyLock.kind };
+    try {
+      status.ageMs = Math.max(0, Date.now() - lstatSync(applyLock.path).mtimeMs);
+    } catch {}
+    if (!applyLock.owner)
+      return { ...status, detail: applyLock.detail ?? "Apply owner record unavailable or invalid" };
+    const owner = applyLock.owner;
+    if (!owner.journalPath || !owner.targetDir)
+      return { ...status, detail: "Apply owner record unavailable or invalid" };
+    status.owner = {
+      sessionId: owner.sessionId,
+      pid: owner.pid,
+      journalPath: owner.journalPath,
+      targetDir: owner.targetDir,
+    };
+    status.processStatus = inspectApplyOwner(owner);
+    return status;
+  });
+}
+
 export function readApplyLockStatus(): ApplyLockStatus {
-  const locks = listApplyAuthorityLocks();
-  const applyLock = locks.find((lock) => lock.kind === "apply") ?? locks[0];
-  const lockPath = applyLock?.path ?? join(applyAuthorityDir(), "sessions");
-  if (!applyLock) return { held: false, lockPath };
-  const status: ApplyLockStatus = { held: true, lockPath };
-  try {
-    status.ageMs = Math.max(0, Date.now() - lstatSync(applyLock.path).mtimeMs);
-  } catch {}
-  if (!applyLock.owner)
-    return { ...status, detail: applyLock.detail ?? "Apply owner record unavailable or invalid" };
-  const owner = applyLock.owner;
-  if (!owner.journalPath || !owner.targetDir)
-    return { ...status, detail: "Apply owner record unavailable or invalid" };
-  status.owner = {
-    sessionId: owner.sessionId,
-    pid: owner.pid,
-    journalPath: owner.journalPath,
-    targetDir: owner.targetDir,
-  };
-  status.processStatus = inspectApplyOwner(owner);
-  return status;
+  const locks = readApplyLockStatuses();
+  const lock = locks.find((entry) => entry.kind === "apply") ?? locks[0];
+  if (!lock) return { held: false, lockPath: join(applyAuthorityDir(), "sessions") };
+  return lock;
 }
 
 export interface RecoveredApplyJournal {
