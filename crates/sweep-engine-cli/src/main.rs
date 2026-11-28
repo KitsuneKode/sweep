@@ -110,7 +110,7 @@ fn run() -> Result<(), CliFailure> {
         Some("index") => run_index(),
         Some("tracked") => run_tracked(),
         Some("--capabilities") => write_json_stdout(
-            &serde_json::json!({"applyControl": true, "planIdentity": true, "applyPreparation": true, "applyActivity": true}),
+            &serde_json::json!({"applyControl": true, "planIdentity": true, "applyPreparation": true, "applyActivity": true, "execHandshake": true}),
         ),
         Some("--version" | "-V") => {
             println!("{}", env!("CARGO_PKG_VERSION"));
@@ -962,6 +962,10 @@ fn install_console_control() -> Result<(), CliFailure> {
 }
 
 fn run_apply_controlled() -> Result<(), CliFailure> {
+    // Prove exec reached this engine before the host sends the destructive
+    // plan. The host verifies /proc/<pid>/exe only after this line arrives;
+    // without a post-exec synchronization point that check is a timing race.
+    write_json_line(&serde_json::json!({"type":"engine_ready"})).map_err(CliFailure::failure)?;
     let mut reader = BufReader::new(io::stdin());
     let mut line = Vec::new();
     reader

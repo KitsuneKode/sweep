@@ -433,10 +433,21 @@ interface RunEngineOptions {
   cooperativeApply?: boolean;
   waitForConsumer?: (() => Promise<void> | undefined) | undefined;
   /**
-   * Runs synchronously right after spawn, before the child receives any input.
-   * Throwing kills the child and rejects with that error.
+   * Runs after the engine's post-exec handshake and before the child receives
+   * any input. Throwing kills the child and rejects with that error.
    */
   verifySpawned?: ((pid: number) => void) | undefined;
+}
+
+/** First controlled-apply output, written only after exec enters the engine. */
+const ENGINE_EXEC_HANDSHAKE = '{"type":"engine_ready"}';
+
+/** The process exited or emitted other output before proving exec completed. */
+class EngineHandshakeError extends Error {
+  constructor(detail = "the engine process did not complete its post-exec handshake") {
+    super(`Cannot verify the spawned native engine because ${detail}`);
+    this.name = "EngineHandshakeError";
+  }
 }
 
 /** A plan with 100k candidates is ~20 MB; this bound leaves generous room. */
@@ -494,25 +505,29 @@ async function runEngineAsync(
     detached: options.cooperativeApply === true && process.platform !== "win32",
   });
 
-  if (options.verifySpawned && proc.pid !== undefined) {
-    try {
-      options.verifySpawned(proc.pid);
-    } catch (error) {
-      // Nothing has been written to stdin: the child never saw the request.
-      proc.on("error", () => {});
-      proc.stdin.on("error", () => {});
-      proc.kill("SIGKILL");
-      proc.stdin.destroy();
-      throw error;
-    }
-  }
-
   return await new Promise<string>((resolvePromise, rejectPromise) => {
     let stdout = "";
     let stdoutBytes = 0;
     let stderr = Buffer.alloc(0);
+    let handshakePending = options.verifySpawned !== undefined;
     const lines = onLine
-      ? new NdjsonDecoder(onLine, options.cooperativeApply ? MAX_ENGINE_STDOUT : MAX_EVENT_LINE)
+      ? new NdjsonDecoder(
+          (line) => {
+            if (!handshakePending) {
+              onLine(line);
+              return;
+            }
+            if (line !== ENGINE_EXEC_HANDSHAKE || proc.pid === undefined) {
+              throw new EngineHandshakeError();
+            }
+            handshakePending = false;
+            // The child is already past exec: it wrote this line from the new
+            // program image. Verify that image before any protected input.
+            options.verifySpawned?.(proc.pid);
+            sendInput();
+          },
+          options.cooperativeApply ? MAX_ENGINE_STDOUT : MAX_EVENT_LINE,
+        )
       : undefined;
     let settled = false;
     let consumerWork: Promise<void> = Promise.resolve();
@@ -625,6 +640,10 @@ async function runEngineAsync(
           settle(() => resolvePromise(stdout));
           return;
         }
+        if (handshakePending) {
+          settle(() => rejectPromise(new EngineHandshakeError()));
+          return;
+        }
         if (code === 0) {
           try {
             lines?.finish();
@@ -663,11 +682,22 @@ async function runEngineAsync(
           rejectPromise(new Error(`failed to send request to rust engine: ${error.message}`)),
         );
       });
-      proc.stdin.write(stdin);
     }
-    if (!options.cooperativeApply) proc.stdin.end();
+    let inputSent = false;
+    const sendInput = () => {
+      if (inputSent) return;
+      inputSent = true;
+      if (stdin !== undefined) proc.stdin.write(stdin);
+      if (!options.cooperativeApply) proc.stdin.end();
+    };
+    // With a verification handshake the child must prove which program it is
+    // before the plan exists on its stdin. Every other engine use starts now.
+    if (!handshakePending) sendInput();
     const onAbort = () => {
-      if (!options.cooperativeApply) {
+      // A cancel control line cannot precede the initial plan. Before the
+      // handshake/input boundary the only coherent cancellation is to stop
+      // the child; no filesystem work can have started.
+      if (!inputSent || !options.cooperativeApply) {
         terminateEngine(proc);
         return;
       }
@@ -830,12 +860,14 @@ export async function applyPlanViaRust(
   }
   let controlled = false;
   let identityChecked = false;
+  let execHandshake = false;
   let preflightProgress = false;
   let removalProgress = false;
   try {
     const supported = JSON.parse(capabilities.stdout);
     controlled = capabilities.status === 0 && supported.applyControl === true;
     identityChecked = capabilities.status === 0 && supported.planIdentity === true;
+    execHandshake = capabilities.status === 0 && supported.execHandshake === true;
     preflightProgress = capabilities.status === 0 && supported.applyPreparation === true;
     removalProgress =
       capabilities.status === 0 && supported.applyActivity === true && onActivity !== undefined;
@@ -850,6 +882,11 @@ export async function applyPlanViaRust(
   if (!identityChecked)
     throw new ApplyRefusedError(
       "This Rust engine lacks saved-plan identity checks. Update the native package, then review again. Nothing was removed.",
+      "engine_unavailable",
+    );
+  if (!execHandshake)
+    throw new ApplyRefusedError(
+      "This Rust engine lacks post-exec spawn verification. Update the native package, then review again. Nothing was removed.",
       "engine_unavailable",
     );
   let report: ApplyReport | undefined;
@@ -1028,6 +1065,8 @@ export async function applyPlanViaRust(
     }
     return report;
   } catch (error) {
+    if (error instanceof EngineHandshakeError && began.size === 0)
+      throw new ApplyRefusedError(`${error.message}. Nothing was removed.`, "engine_unavailable");
     if (refusal && !(error instanceof PlanValidationError) && began.size === 0) throw refusal;
     if (began.size > 0) {
       const detail = error instanceof Error ? error.message : String(error);

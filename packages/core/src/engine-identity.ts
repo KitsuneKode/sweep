@@ -300,28 +300,19 @@ function readProcessImage(pid: number): StatIdentity | undefined {
   }
 }
 
-function pause(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 /**
- * Immediately after spawn, before the child receives any work: the path must
- * still be the verified file, and on Linux the child's process image must be
- * that same file (`/proc/<pid>/exe`), which also catches a swap that was
- * reverted around the spawn. macOS and Windows expose no equivalent, so there
- * the window is limited to the spawn call itself.
+ * After the child's post-exec synchronization point, before it receives any
+ * work: the path must still be the verified file, and on Linux the child's
+ * process image must be that same file (`/proc/<pid>/exe`), which also catches
+ * a swap that was reverted around the spawn. macOS and Windows expose no
+ * equivalent, so there the window is limited to the spawn call itself.
  */
 export function assertSpawnedEngine(pid: number, expected: EngineIdentity): void {
   assertEngineUnchanged(expected);
   if (process.platform !== "linux" || !expected.nativeImage) return;
-  const host = readProcessImage(process.pid);
-  // Spawn returns after exec, but stay robust if a runtime ever returns
-  // early: while the child still shows the host image, wait briefly.
-  let image = readProcessImage(pid);
-  for (let waited = 0; waited < 200; waited += 5) {
-    if (!image || !host || !sameInode(image, host)) break;
-    pause(5);
-    image = readProcessImage(pid);
-  }
+  // Callers synchronize on post-exec output before this check. A process that
+  // is already executing verified engine code must have its final image here;
+  // polling a fixed window would make correctness depend on scheduler timing.
+  const image = readProcessImage(pid);
   if (!image || !sameInode(image, expected)) throw changedError(expected.path);
 }

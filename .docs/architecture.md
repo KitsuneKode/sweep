@@ -297,10 +297,14 @@ Both engines re-validate before deleting:
   check and payload serialization, immediately before the spawn, apply
   re-reads the engine and compares the SHA-256 with the bound one
   (metadata alone cannot prove unchanged bytes on filesystems with coarse
-  timestamps), then spawns the real path. Right after the spawn, before any
-  plan is written, the path is re-checked (metadata only) and on Linux the
-  child's `/proc/<pid>/exe` must be the same file, else the child is killed.
-  Any mismatch refuses with `engine_unavailable`, nothing removed, journal
+  timestamps), then spawns the real path. Controlled apply engines write a
+  one-line post-exec handshake before reading the plan; the host writes no
+  protected input until that line arrives. After it does, the path is
+  re-checked (metadata only) and on Linux the child's `/proc/<pid>/exe` must
+  be the same file, else the child is killed. The handshake is what makes the
+  image check race-free: fork/vfork can otherwise expose the parent image or
+  an unavailable process image for a scheduler-dependent interval. Any
+  mismatch refuses with `engine_unavailable`, nothing removed, journal
   unattempted. macOS and Windows have no process-image check, so there the
   remaining window is the spawn call itself (Windows also refuses to replace
   a running image). Implemented in `packages/core/src/engine-identity.ts`.
