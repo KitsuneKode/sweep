@@ -1,4 +1,5 @@
 import APPLY_REPORT_SCHEMA_JSON from "../schemas/apply-report.schema.json";
+import CONFIG_SCHEMA_JSON from "../schemas/config.schema.json";
 import PROTOCOL_SHARED_SCHEMA_JSON from "../schemas/shared.schema.json";
 import SCAN_EVENT_SCHEMA_JSON from "../schemas/scan-event.schema.json";
 import SCAN_PLAN_SCHEMA_JSON from "../schemas/scan-plan.schema.json";
@@ -97,6 +98,18 @@ export interface SweepConfig {
 
 export { candidateKindFromName, KNOWN_ARTIFACT_NAMES } from "./candidate.js";
 export { sanitizeTerminalText, sanitizeMultilineTerminalText } from "./text.js";
+export {
+  buildConfigSchema,
+  CONFIG_FIELDS,
+  CONFIG_FILE_KEYS,
+  CONFIG_SCHEMA_KEY,
+  CONFIG_SCHEMA_URL,
+  MAX_CONFIG_LIST_ENTRIES,
+  renderConfigSchema,
+  type ConfigFieldKind,
+  type ConfigFieldName,
+  type ConfigFieldSpec,
+} from "./config-schema.js";
 
 /** Exact decimal identifiers; JSON numbers would lose large inode precision. */
 export interface FilesystemIdentity {
@@ -279,6 +292,8 @@ export const SCAN_PLAN_SCHEMA = SCAN_PLAN_SCHEMA_JSON;
 export const APPLY_REPORT_SCHEMA = APPLY_REPORT_SCHEMA_JSON;
 export const PROTOCOL_SHARED_SCHEMA = PROTOCOL_SHARED_SCHEMA_JSON;
 export const SCAN_EVENT_SCHEMA = SCAN_EVENT_SCHEMA_JSON;
+/** Generated from `CONFIG_FIELDS`; see `config-schema.ts`. */
+export const CONFIG_SCHEMA = CONFIG_SCHEMA_JSON;
 
 export const SCAN_EVENT_TYPES = [
   "scan_started",

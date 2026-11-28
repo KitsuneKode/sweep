@@ -728,11 +728,14 @@ test("schema export provides the complete protocol vocabulary without scanning",
   expect(exported.protocolVersion).toBe("1");
   expect(Object.keys(exported.schemas).sort()).toEqual([
     "applyReport",
+    "config",
     "scanEvent",
     "scanPlan",
     "shared",
   ]);
   expect(exported.schemas.scanPlan.$id).toBeDefined();
   expect(exported.schemas.applyReport.properties.outcomes).toBeDefined();
+  expect(exported.schemas.config.properties.$schema.type).toBe("string");
+  expect(exported.schemas.config.additionalProperties).toBe(false);
   expect(existsSync(dir("test-config"))).toBe(false);
 });

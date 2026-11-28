@@ -1,5 +1,11 @@
-import { buildCliBundle, buildLibBundle, buildUiBundle } from "../../../scripts/bundle.ts";
+import {
+  buildCliBundle,
+  buildLibBundle,
+  buildUiBundle,
+  copyConfigSchema,
+} from "../../../scripts/bundle.ts";
 
 await buildUiBundle();
 await buildCliBundle();
 await buildLibBundle();
+copyConfigSchema();
