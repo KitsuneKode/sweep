@@ -42,10 +42,13 @@ describe("published CLI bundle", () => {
   test("cli bundle is a thin entrypoint over the library bundle", () => {
     const cli = Bun.file(join(DIST, "sweep.js"));
     const lib = Bun.file(join(DIST, "sweep-lib.js"));
-    expect(cli.size).toBeLessThan(20_000);
+    expect(cli.size).toBeLessThan(2_000);
     expect(lib.size).toBeGreaterThan(100_000);
     const source = readFileSync(join(DIST, "sweep.js"), "utf8");
     expect(source).toContain("./sweep-lib.js");
+    expect(source).toContain("installGlobalErrorHandlers");
+    expect(source).not.toContain("hasApplyOutcomeUnresolved");
+    expect(source).not.toContain("applyEntered");
   });
 
   test("bun apps/cli/dist/sweep.js --version exits 0 with semver output", () => {

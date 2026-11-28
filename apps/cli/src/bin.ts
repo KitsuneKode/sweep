@@ -1,5 +1,4 @@
-import { makeProgram } from "./index.js";
-import { installGlobalErrorHandlers } from "./global-errors.js";
+import { installGlobalErrorHandlers, makeProgram } from "./index.js";
 
 if (import.meta.main) {
   installGlobalErrorHandlers();

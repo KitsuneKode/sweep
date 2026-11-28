@@ -605,29 +605,18 @@ export interface ComputedImportRule {
 }
 
 /**
- * Explicit coverage rules for the three audited dynamic imports in `sweep.js` and
- * `sweep-lib.js`. Any other computed `import(...)` or `require(...)` fails preflight.
+ * Explicit coverage rules for the audited dynamic imports in `sweep-lib.js`.
+ * `sweep.js` is a thin entrypoint; any computed `import(...)` or `require(...)`
+ * there or anywhere else fails preflight.
  */
 export const DEFAULT_COMPUTED_IMPORT_RULES: readonly ComputedImportRule[] = [
   // apps/cli/src/handlers/ui.ts: loads the sibling `./sweep-ui.js` (also verified by urlSiblings)
-  {
-    file: "sweep.js",
-    kind: "import",
-    matches: (expr, ctx) => expr === "sibling" && ctx.urlSiblings.includes("./sweep-ui.js"),
-  },
   {
     file: "sweep-lib.js",
     kind: "import",
     matches: (expr, ctx) => expr === "sibling" && ctx.urlSiblings.includes("./sweep-ui.js"),
   },
   // apps/cli/src/handlers/ui.ts: dev-only fallback when `./sweep-ui.js` is absent
-  {
-    file: "sweep.js",
-    kind: "import",
-    matches: (expr, ctx) =>
-      expr === "workspacePackage" &&
-      /(?:const|let|var)\s+workspacePackage\s*=\s*["']@kitsunekode\/sweep-ui["']/.test(ctx.source),
-  },
   {
     file: "sweep-lib.js",
     kind: "import",
@@ -636,11 +625,6 @@ export const DEFAULT_COMPUTED_IMPORT_RULES: readonly ComputedImportRule[] = [
       /(?:const|let|var)\s+workspacePackage\s*=\s*["']@kitsunekode\/sweep-ui["']/.test(ctx.source),
   },
   // apps/cli/src/handlers/opentui-check.ts: imports the already-resolved @opentui/core file URL
-  {
-    file: "sweep.js",
-    kind: "import",
-    matches: (expr) => /^pathToFileURL\([A-Za-z_$][\w$]*\)\.href$/.test(expr),
-  },
   {
     file: "sweep-lib.js",
     kind: "import",
