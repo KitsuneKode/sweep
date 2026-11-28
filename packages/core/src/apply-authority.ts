@@ -99,7 +99,9 @@ function execSystemFile(file: string, args: string[], timeout: number): string {
           SystemDrive: "C:",
           SystemRoot: WINDOWS_SYSTEM_ROOT,
           ComSpec: `${WINDOWS_SYSTEM32}\\cmd.exe`,
-          PATH: WINDOWS_SYSTEM32,
+          TEMP: `${WINDOWS_SYSTEM_ROOT}\\Temp`,
+          TMP: `${WINDOWS_SYSTEM_ROOT}\\Temp`,
+          PATH: `${WINDOWS_SYSTEM32};${WINDOWS_SYSTEM_ROOT};${WINDOWS_SYSTEM32}\\Wbem;${WINDOWS_SYSTEM32}\\WindowsPowerShell\\v1.0`,
         }
       : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
   });
