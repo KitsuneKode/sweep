@@ -11,6 +11,7 @@ import { validFilesystemIdentity } from "./filesystem-identity.js";
 import type { ApplyReport, ScanCandidate, ScanEvent, ScanPlan } from "@kitsunekode/sweep-protocol";
 import {
   APPLY_REPORT_SCHEMA,
+  DEFAULT_SCAN_LIMITS,
   SCAN_PLAN_SCHEMA,
   PROTOCOL_SHARED_SCHEMA,
   sanitizeTerminalText,
@@ -314,6 +315,17 @@ export function validateScanEvent(value: unknown): ScanEvent {
       }
       if (s.exact !== undefined && typeof s.exact !== "boolean") {
         fail("scan_completed.summary.exact");
+      }
+      if (s.selectedCount !== undefined && !uint(s.selectedCount)) {
+        fail("scan_completed.summary.selectedCount");
+      }
+      if (
+        s.selectedCandidateIds !== undefined &&
+        (!Array.isArray(s.selectedCandidateIds) ||
+          s.selectedCandidateIds.length > DEFAULT_SCAN_LIMITS.maxCandidates ||
+          s.selectedCandidateIds.some((id) => typeof id !== "string" || id.length > MAX_ID_CHARS))
+      ) {
+        fail("scan_completed.summary.selectedCandidateIds");
       }
       if (s.elapsedMs !== undefined && !uint(s.elapsedMs)) {
         fail("scan_completed.summary.elapsedMs");

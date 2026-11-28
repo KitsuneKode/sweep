@@ -12,6 +12,8 @@ import type {
   ApplyProgress,
   ApplyReport,
   CliOptions,
+  RiskTier,
+  ScanCandidate,
   ScanPlan,
   ScanResult,
   SelectionMode,
@@ -502,6 +504,16 @@ export async function runScanWithDisplay(
   }
 }
 
+function liveCandidateRiskTier(candidate: ScanCandidate): RiskTier {
+  return classifyEntry({
+    path: candidate.path,
+    name: basename(candidate.path),
+    entryType: candidate.entryType,
+    isSymlink: candidate.isSymlink,
+    estimatedBytes: candidate.estimatedBytes,
+  }).riskTier;
+}
+
 /**
  * Dangerous items never leave in an unattended run by accident. With `--yes`
  * they need `--allow-dangerous`; either way every one is listed by path before
@@ -517,13 +529,7 @@ export function assertDangerousConsent(
     if (!selectedIds.has(candidate.id)) return false;
     // The stored tier is a claim. Re-derive it from the path, and keep the
     // claim when it is already dangerous so a labeled item cannot skip consent.
-    const live = classifyEntry({
-      path: candidate.path,
-      name: basename(candidate.path),
-      entryType: candidate.entryType,
-      isSymlink: candidate.isSymlink,
-      estimatedBytes: candidate.estimatedBytes,
-    }).riskTier;
+    const live = liveCandidateRiskTier(candidate);
     return live === "dangerous" || candidate.riskTier === "dangerous";
   });
   if (dangerous.length === 0) return;
@@ -549,19 +555,22 @@ export async function formatConfirmPlanPrompt(
   const selected = plan.candidates.filter((candidate) => selectedIds.has(candidate.id));
   const selectedBytes = selected.reduce((sum, candidate) => sum + candidate.estimatedBytes, 0);
 
-  const dangerousCount = selected.filter((candidate) => {
-    if (candidate.riskTier === "dangerous" || candidate.riskTier === "blocked") return true;
-    const live = classifyEntry({
-      path: candidate.path,
-      name: basename(candidate.path),
-      entryType: candidate.entryType,
-      isSymlink: candidate.isSymlink,
-      estimatedBytes: candidate.estimatedBytes,
-    }).riskTier;
-    return live === "dangerous" || live === "blocked";
-  }).length;
+  let dangerousCount = 0;
+  let blockedCount = 0;
+  for (const candidate of selected) {
+    const live = liveCandidateRiskTier(candidate);
+    if (live === "dangerous" || candidate.riskTier === "dangerous") {
+      dangerousCount += 1;
+    } else if (live === "blocked" || candidate.riskTier === "blocked") {
+      blockedCount += 1;
+    }
+  }
 
-  const dangerNote = dangerousCount > 0 ? ` · ${dangerousCount} dangerous` : "";
+  const riskNotes = [
+    ...(dangerousCount > 0 ? [`${dangerousCount} dangerous`] : []),
+    ...(blockedCount > 0 ? [`${blockedCount} blocked (will be refused)`] : []),
+  ];
+  const dangerNote = riskNotes.length > 0 ? ` · ${riskNotes.join(", ")}` : "";
   const count = plan.selectedCandidateIds.length;
   const action = options.trash
     ? options.mode === "plan"
