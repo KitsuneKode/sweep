@@ -620,6 +620,23 @@ function accountHomeDir(): string {
     const native = windowsAccountHomeFfi();
     if (native) return (detectedAccountHome = native);
     try {
+      // .NET Framework resolves this special folder through the user profile
+      // infrastructure rather than the mutable USERPROFILE shell variable.
+      // Unlike the Add-Type fallback it needs no compiler or writable profile temp state.
+      const value = execSystemFile(
+        WINDOWS_POWERSHELL,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Environment]::GetFolderPath('UserProfile')",
+        ],
+        2000,
+      ).trim();
+      if (value && isAbsolute(value) && !value.includes("\u0000"))
+        return (detectedAccountHome = value);
+    } catch {}
+    try {
       const encoded = execSystemFile(
         WINDOWS_POWERSHELL,
         ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROFILE_SCRIPT],
