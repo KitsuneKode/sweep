@@ -32,11 +32,20 @@ describe("published CLI bundle", () => {
   test("cli and lib bundles do not import @opentui at startup", () => {
     for (const file of ["sweep.js", "sweep-lib.js"]) {
       const bundle = Bun.file(join(DIST, file));
-      expect(bundle.size).toBeGreaterThan(10_000);
+      expect(bundle.size).toBeGreaterThan(100);
       const source = readFileSync(join(DIST, file), "utf8");
       expect(source.includes('from "@opentui/core"')).toBe(false);
       expect(source.includes('require("@opentui/core")')).toBe(false);
     }
+  });
+
+  test("cli bundle is a thin entrypoint over the library bundle", () => {
+    const cli = Bun.file(join(DIST, "sweep.js"));
+    const lib = Bun.file(join(DIST, "sweep-lib.js"));
+    expect(cli.size).toBeLessThan(20_000);
+    expect(lib.size).toBeGreaterThan(100_000);
+    const source = readFileSync(join(DIST, "sweep.js"), "utf8");
+    expect(source).toContain("./sweep-lib.js");
   });
 
   test("bun apps/cli/dist/sweep.js --version exits 0 with semver output", () => {
