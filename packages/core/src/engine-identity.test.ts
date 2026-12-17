@@ -164,22 +164,25 @@ test("the spawned process must still be the verified engine", async () => {
     }
     return;
   }
-  const child = spawn(engine, ["-c", "printf ready\\n; sleep 5; exit 0"], {
-    stdio: ["ignore", "pipe", "ignore"],
+  // Block in the shell builtin until the parent closes stdin. An external
+  // sleep could outlive the shell and keep its output pipe open.
+  const child = spawn(engine, ["-c", "printf ready; read -r done"], {
+    argv0: "sh",
+    timeout: 3000,
+    killSignal: "SIGKILL",
+    stdio: ["pipe", "pipe", "ignore"],
   });
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  const stop = async () => {
-    child.kill("SIGKILL");
-    await exited;
-  };
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   try {
     await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
       child.stdout.once("data", () => resolve());
       child.once("exit", () => reject(new Error("ready fixture exited before output")));
     });
     expect(() => assertSpawnedEngine(child.pid!, identity)).not.toThrow();
   } finally {
-    await stop();
+    child.stdin.end();
+    await closed;
   }
 });
 
