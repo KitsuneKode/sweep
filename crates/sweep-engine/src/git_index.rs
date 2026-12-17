@@ -1570,11 +1570,14 @@ fn tracked_via_git(
     if !stdout.is_empty() && !stdout.ends_with(b"\0") {
         return all_unknown();
     }
-    let entries: Vec<&[u8]> = stdout
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .collect();
-    if entries.is_empty() {
+    // Re-split only on a folding pass. A large index otherwise needs a
+    // second allocation of one slice descriptor per tracked file.
+    let entries = || {
+        stdout
+            .split(|&byte| byte == 0)
+            .filter(|entry| !entry.is_empty())
+    };
+    if entries().next().is_none() {
         return (Vec::new(), Vec::new());
     }
 
@@ -1591,7 +1594,7 @@ fn tracked_via_git(
         ignore_case: false,
         precompose_unicode: cfg!(target_os = "macos"),
     };
-    tracked.extend(match_entries(entries.iter().copied(), rels, base_rules));
+    tracked.extend(match_entries(entries(), rels, base_rules));
 
     let remaining: Vec<(Vec<u8>, &PathBuf)> = rels
         .iter()
@@ -1607,13 +1610,13 @@ fn tracked_via_git(
         ignore_case: true,
         precompose_unicode: true,
     };
-    let potential = match_entries(entries.iter().copied(), &remaining, max_rules);
+    let potential = match_entries(entries(), &remaining, max_rules);
     if !potential.is_empty() {
         let Some(rules) = read_git_folding_config(git_binary, root) else {
             return all_unknown();
         };
         if rules != base_rules {
-            tracked.extend(match_entries(entries.iter().copied(), &remaining, rules));
+            tracked.extend(match_entries(entries(), &remaining, rules));
         }
     }
 
@@ -1848,36 +1851,68 @@ fn run_git_command(
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
+    // Wake on EOF instead of charging every fast Git call a polling interval.
+    // Closing stdout alone is not success. Require a clean exit within the
+    // same deadline, even if the child closes the pipe and continues running.
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        stdout
+        let result = stdout
             .by_ref()
             .take(max_stdout + 1)
             .read_to_end(&mut out)
             .ok()
-            .and_then(|_| (out.len() as u64 <= max_stdout).then_some(out))
+            .and_then(|_| (out.len() as u64 <= max_stdout).then_some(out));
+        let _ = tx.send(result);
     });
-    let deadline = Instant::now() + GIT_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+    let output = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    if let Ok(Some(out)) = output {
+        let mut delay = Duration::from_micros(50);
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    reader.join().ok()?;
+                    return status.success().then_some(out);
+                }
+                Ok(None) => {
+                    std::thread::sleep(
+                        delay.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    delay = (delay * 2).min(Duration::from_millis(2));
+                }
+                Err(_) => break,
             }
         }
-    };
-    let out = reader.join().ok().flatten()?;
-    status
-        .filter(std::process::ExitStatus::success)
-        .map(|_| out)
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // A descendant may still own the pipe after a timeout. Never block here
+    // waiting for that process to close it.
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn git_output_requires_both_a_bounded_read_and_a_successful_exit() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let git = dir.path().join("git");
+        for (script, expected) in [
+            ("printf abcd", Some(b"abcd".to_vec())),
+            ("printf abcde", None),
+            ("printf abcd; exec 1>&-; exit 1", None),
+        ] {
+            std::fs::write(&git, format!("#!/bin/sh\n{script}\n"))?;
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700))?;
+            assert_eq!(run_git_command(&git, dir.path(), &[], 4), expected);
+        }
+        Ok(())
+    }
 
     fn encode_varint(value: usize) -> Vec<u8> {
         let mut bytes = vec![u8::try_from(value & 0x7f).unwrap_or(0)];
