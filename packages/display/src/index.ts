@@ -21,6 +21,7 @@ const SYMLINK_ALIAS_REASON = "symlink-alias";
 const CLOUD_SYNC_REASON = "cloud-sync";
 
 export { formatBytes, formatScanElapsed } from "./bytes.js";
+export { formatSpaceReport, printSpaceReport, type SpaceReportDisplayOptions } from "./space.js";
 export { createSpinner, type Spinner } from "./spinner.js";
 export {
   displayPath,

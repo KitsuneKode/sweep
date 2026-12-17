@@ -48,6 +48,7 @@ describe("generated completions", () => {
     expect(script).toContain("--plan[sweep option]:file:_files");
     expect(script).toContain("--journal[sweep option]:file:_files");
     expect(script).toContain("--engine[sweep option]:value:(auto js rust)");
+    expect(script).toContain("--metric[sweep option]:value:(allocated apparent)");
     expect(script).toContain("--depth[sweep option]:number:");
   });
 
@@ -57,13 +58,13 @@ describe("generated completions", () => {
     const fish = renderCompletions("fish", program)!;
 
     // --allow-dangerous must appear on root, clean, and apply, not unrelated commands like stats.
-    expect(bash).toContain('--view) COMPREPLY=($(compgen -W "projects full"');
+    expect(bash).toContain('--view) COMPREPLY=($(compgen -W "projects full space"');
     expect(bash).toContain('--theme) COMPREPLY=($(compgen -W "auto dark light"');
     expect(bash).toMatch(/clean\).*--allow-dangerous/);
     expect(bash).toMatch(/apply\).*--allow-dangerous/);
     expect(bash).not.toMatch(/stats\).*--allow-dangerous/);
 
-    expect(zsh).toContain("--view[sweep option]:value:(projects full)");
+    expect(zsh).toContain("--view[sweep option]:value:(projects full space)");
     expect(zsh).toContain("--theme[sweep option]:value:(auto dark light)");
     expect(zsh).toMatch(/root_options=\([\s\S]*--allow-dangerous[\s\S]*\)/);
     expect(zsh).toContain("_arguments $root_options");
@@ -71,7 +72,7 @@ describe("generated completions", () => {
     expect(zsh).toMatch(/apply\).*--allow-dangerous/);
     expect(zsh).not.toMatch(/stats\).*--allow-dangerous/);
 
-    expect(fish).toContain('-n "__fish_seen_subcommand_from ui" -l view -xa "projects full"');
+    expect(fish).toContain('-n "__fish_seen_subcommand_from ui" -l view -xa "projects full space"');
     expect(fish).toContain('-n "__fish_seen_subcommand_from ui" -l theme -xa "auto dark light"');
     expect(fish).toContain('-n "__fish_use_subcommand" -l allow-dangerous');
     expect(fish).toContain('-n "__fish_seen_subcommand_from clean" -l allow-dangerous');

@@ -1,12 +1,19 @@
 import type { SweepUiOutcome, UiApplyFn } from "@kitsunekode/sweep-ui/outcome";
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 
 import { fileURLToPath } from "node:url";
 import type { CliOptions } from "@kitsunekode/sweep-protocol";
 import { sanitizeTerminalText } from "@kitsunekode/sweep-protocol";
 import { CATALOG_PATTERNS, DEFAULT_PATTERN_SET } from "@kitsunekode/sweep-core/catalog";
 import { isColdRequested, tryDropPageCache } from "@kitsunekode/sweep-core/cold";
-import { GuardrailError, assertSizeLimit } from "@kitsunekode/sweep-core/guardrails";
+import {
+  GuardrailError,
+  assertSafeReadOnlyRoot,
+  assertSizeLimit,
+  assertTargetDirectory,
+} from "@kitsunekode/sweep-core/guardrails";
 import { getSelectedBytes } from "@kitsunekode/sweep-core/plan";
 import { lookupExecutable } from "@kitsunekode/sweep-core/rust-engine";
 import {
@@ -25,6 +32,7 @@ import {
   resolveScanConfig,
   resolveSelectionPolicy,
   resolveScanTarget,
+  resolveTargetPath,
   warnIgnoredOptions,
 } from "./shared.js";
 
@@ -107,6 +115,65 @@ export interface SweepUiModule {
       warnings?: string[];
     };
   }) => Promise<SweepUiOutcome>;
+  runSweepSpaceUi: (options: {
+    targetDir: string;
+    unsupportedMessage?: string | undefined;
+    metric?: "allocated" | "apparent" | undefined;
+    resourceProfile?: import("@kitsunekode/sweep-protocol").ResourceProfile | undefined;
+    theme?: "auto" | "dark" | "light" | undefined;
+  }) => Promise<SweepUiOutcome>;
+}
+
+const SPACE_UNSUPPORTED_MESSAGE =
+  "sweep space is currently available only on Linux; other platforms need a qualified native space engine";
+
+function explicitViewWasPassed(): boolean {
+  return process.argv.slice(2).some((arg) => arg === "--view" || arg.startsWith("--view="));
+}
+
+function canonicalExistingDirectory(path: string): string {
+  assertTargetDirectory(path);
+  const canonical = realpathSync(path);
+  assertTargetDirectory(canonical);
+  return canonical;
+}
+
+function resolveSpaceUiTarget(pathArg: string): string {
+  const resolved = resolveTargetPath(pathArg);
+  if (process.platform === "linux") assertSafeReadOnlyRoot(resolved);
+  return canonicalExistingDirectory(resolved);
+}
+
+function isHomeTarget(pathArg: string): boolean {
+  try {
+    const target = canonicalExistingDirectory(resolveTargetPath(pathArg));
+    const home = canonicalExistingDirectory(homedir());
+    return process.platform === "win32" || process.platform === "darwin"
+      ? target.toLowerCase() === home.toLowerCase()
+      : target === home;
+  } catch {
+    return false;
+  }
+}
+
+function assertReadOnlySpaceInvocation(opts: CliOptions): void {
+  const destructive: string[] = [];
+  if (opts.yes) destructive.push("--yes");
+  if (opts.dryRun) destructive.push("--dry-run");
+  if (opts.trash) destructive.push("--trash");
+  if (opts.forceLarge) destructive.push("--force-large");
+  if (opts.allowDangerous) destructive.push("--allow-dangerous");
+  if (opts.includeDangerous) destructive.push("--include-dangerous");
+  if (destructive.length > 0) {
+    throw new GuardrailError(
+      `SpaceView is read-only and accepts no deletion or selection authority flags: ${destructive.join(", ")}`,
+    );
+  }
+  if (opts.engine === "rust") {
+    throw new GuardrailError(
+      "The Rust space engine is not available yet. Use --engine js (or auto) for the fail-closed Linux implementation.",
+    );
+  }
 }
 
 /**
@@ -154,7 +221,9 @@ export async function handleUi(pathArg: string, opts: CliOptions): Promise<void>
   });
 
   try {
-    const targetDir = resolveScanTarget(pathArg);
+    const routeToSpace =
+      opts.view === "space" || (!explicitViewWasPassed() && isHomeTarget(pathArg));
+    const targetDir = routeToSpace ? resolveSpaceUiTarget(pathArg) : resolveScanTarget(pathArg);
 
     // Both ends must be a TTY: stdout paints, stdin must be raw-mode capable
     // (piped stdin would leave the UI with no keyboard).
@@ -211,7 +280,25 @@ export async function handleUi(pathArg: string, opts: CliOptions): Promise<void>
     // node_modules to resolve @opentui/core from, and none is needed.
     if (!registeredUiModule) await assertOpenTuiAvailable();
 
-    const { runSweepUiStreaming } = await loadSweepUi();
+    const uiModule = await loadSweepUi();
+    const { runSweepUiStreaming } = uiModule;
+
+    if (routeToSpace) {
+      assertReadOnlySpaceInvocation(opts);
+      const outcome = await uiModule.runSweepSpaceUi({
+        targetDir,
+        ...(process.platform === "linux" ? {} : { unsupportedMessage: SPACE_UNSUPPORTED_MESSAGE }),
+        resourceProfile: opts.resourceProfile,
+        ...(opts.theme ? { theme: opts.theme } : {}),
+      });
+      if (outcome.type === "abort" || outcome.type === "rescan") {
+        printAborted();
+        exitWith(EXIT.ABORTED);
+      }
+      throw new GuardrailError(
+        "read-only SpaceView ended with a cleanup outcome; refusing to continue",
+      );
+    }
 
     const outcome = await runSweepUiStreaming({
       resourceProfile: opts.resourceProfile,

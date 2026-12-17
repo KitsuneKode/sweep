@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kitsunekode.dev/sweep/schemas/space-event.schema.json",
+  "title": "SpaceEvent",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "targetDir", "scope", "redacted"],
+      "properties": {
+        "type": {
+          "const": "space_started"
+        },
+        "targetDir": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["home", "volume", "path"]
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "volume": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "scannedDirs", "scannedFiles", "skippedDirs", "categories"],
+      "properties": {
+        "type": {
+          "const": "space_progress"
+        },
+        "scannedDirs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "scannedFiles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "skippedDirs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "currentDir": {
+          "type": "string"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "fileCount", "nameCount", "bytesKnown"],
+            "properties": {
+              "id": {
+                "enum": [
+                  "apps",
+                  "developer",
+                  "photos",
+                  "videos",
+                  "music",
+                  "documents",
+                  "downloads",
+                  "system_data",
+                  "caches",
+                  "trash",
+                  "other"
+                ]
+              },
+              "allocatedBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "apparentBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "fileCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "nameCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "bytesKnown": {
+                "type": "boolean"
+              },
+              "unknownReason": {
+                "enum": [
+                  "tcc_or_permission",
+                  "hardlink_dedup_cap",
+                  "incomparable_domain",
+                  "invalid_residual",
+                  "placeholder_allocation_unknown",
+                  "not_applicable_for_scope"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "code"],
+      "properties": {
+        "type": {
+          "const": "space_warning"
+        },
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "report"],
+      "properties": {
+        "type": {
+          "const": "space_completed"
+        },
+        "report": {
+          "$ref": "https://kitsunekode.dev/sweep/schemas/space-report.schema.json"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "nonNegInt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

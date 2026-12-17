@@ -11,6 +11,13 @@ breakdown (`sweep space` and a Space view inside `sweep ui`) that makes `sweep`
 useful beyond project directories while preserving Sweep's trust-first safety
 contract.
 
+> **0.6.0 scope boundary:** destructive Space phases **4a, 5a, and 6a are not
+> part of sweep 0.6.0**. The release ships only the read-only `sweep space`
+> report and read-only `SpaceView`: no `space_handoff`, no cache deletion, no
+> Trash purge, and no deletion handoff from the home/Space view. The later
+> phases below remain future design work behind their own authority-first
+> gates.
+
 Adapted to Sweep's cross-platform CLI, TUI, and website architecture,
 olive-chartreuse visual system, and explicit review-before-removal invariants
 ([.docs/ux-principles.md](../.docs/ux-principles.md)). Satisfies ledger item

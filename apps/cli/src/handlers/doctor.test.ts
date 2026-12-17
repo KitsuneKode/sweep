@@ -134,6 +134,7 @@ describe("collectDoctorChecks", () => {
 
     registerUiModule({
       runSweepUiStreaming: async () => ({ type: "abort" }),
+      runSweepSpaceUi: async () => ({ type: "abort" }),
     });
 
     const checks = await collectDoctorChecks(target, baseCliOpts({ engine: "js" }));

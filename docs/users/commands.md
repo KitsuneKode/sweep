@@ -11,6 +11,7 @@ the options supported by your installed version.
 | -------------------------------- | ----------------------------------------------- |
 | `sweep scan .`                   | Lists candidates without deleting               |
 | `sweep status .`                 | What could be freed now, summarised; `--json`   |
+| `sweep space ~`                  | Where storage goes, read-only; `--json`         |
 | `sweep plan .`                   | Writes a saved-plan JSON document to stdout     |
 | `sweep ui .`                     | Opens the interactive review UI                 |
 | `sweep clean .` or `sweep .`     | Scans, selects, confirms, and applies           |
@@ -20,6 +21,13 @@ the options supported by your installed version.
 | `sweep doctor .`                 | Reports configuration, environment and dry scan |
 | `sweep stats`                    | Shows retained cleanup history                  |
 | `sweep completions zsh`          | Prints completions; also supports bash and fish |
+
+## Where your space goes
+
+`sweep space [path]` is a strictly read-only storage report across eleven
+categories. It never queues, plans, moves, or removes anything. See
+[Where your space goes](./space.md) for the JSON contract, category rules,
+coverage caveats, and platform scope.
 
 ## Status for scripts and widgets
 

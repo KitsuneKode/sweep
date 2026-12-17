@@ -1,0 +1,476 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kitsunekode.dev/sweep/schemas/space-report.schema.json",
+  "title": "SpaceReport",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "reportVersion",
+    "readOnly",
+    "scope",
+    "targetDir",
+    "redacted",
+    "createdAt",
+    "elapsedMs",
+    "engine",
+    "metric",
+    "cached",
+    "coverage",
+    "categories",
+    "actions"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1"
+    },
+    "reportVersion": {
+      "const": "1"
+    },
+    "readOnly": {
+      "const": true
+    },
+    "scope": {
+      "enum": ["home", "volume", "path"]
+    },
+    "targetDir": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "elapsedMs": {
+      "$ref": "#/$defs/nonNegInt"
+    },
+    "engine": {
+      "enum": ["rust", "js"]
+    },
+    "metric": {
+      "enum": ["allocated", "apparent"]
+    },
+    "cached": {
+      "type": "boolean"
+    },
+    "cacheAgeMs": {
+      "$ref": "#/$defs/nonNegInt"
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mountPoint", "bytesBasis", "accountingDomainComparable"],
+      "properties": {
+        "mountPoint": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "fsType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "totalBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "usedBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "availableBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "estimatedPurgeableBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "snapshotCount": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "bytesBasis": {
+          "enum": ["statvfs", "GetDiskFreeSpaceEx", "unavailable"]
+        },
+        "accountingDomainComparable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scannedDirs",
+        "scannedFiles",
+        "scannedNames",
+        "skippedDirs",
+        "skippedFiles",
+        "permissionDeniedDirs",
+        "crossDeviceSkippedDirs",
+        "hardlinkDedupedInodes",
+        "hardlinkDedupCapHit",
+        "cycleCapHit",
+        "complete",
+        "incompleteReasons",
+        "scopeExclusions",
+        "accountingCaveats"
+      ],
+      "properties": {
+        "scannedDirs": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "scannedFiles": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "scannedNames": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "skippedDirs": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "skippedFiles": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "permissionDeniedDirs": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "crossDeviceSkippedDirs": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "hardlinkDedupedInodes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "hardlinkDedupCapHit": {
+          "type": "boolean"
+        },
+        "cycleCapHit": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incompleteReasons": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "permission_denied",
+              "tcc_or_permission",
+              "hardlink_dedup_cap",
+              "cycle_cap",
+              "queue_cap",
+              "unreadable_entries",
+              "no_recall_policy_unavailable",
+              "cancelled"
+            ]
+          }
+        },
+        "scopeExclusions": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "cloud_placeholders_excluded",
+              "other_volumes_excluded",
+              "outside_home_scope_excluded",
+              "wsl_windows_drives_excluded",
+              "snapshot_trees_excluded",
+              "virtual_or_autofs_excluded",
+              "privacy_containers_excluded"
+            ]
+          }
+        },
+        "accountingCaveats": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "clone_or_compression_overlap",
+              "allocated_unavailable",
+              "placeholder_allocation_unknown",
+              "cow_unproved_domain",
+              "non_local_filesystem"
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "complete": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "incompleteReasons": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "incompleteReasons": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "categories": {
+      "type": "array",
+      "minItems": 11,
+      "maxItems": 11,
+      "items": {
+        "$ref": "#/$defs/spaceCategory"
+      },
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "apps"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "developer"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "photos"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "videos"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "music"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "documents"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "downloads"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "system_data"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "caches"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "trash"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "other"
+              }
+            },
+            "required": ["id"]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 0,
+      "description": "Read-only reports never encode deletion, queue, cache-clean, trash-empty, or handoff actions."
+    }
+  },
+  "$defs": {
+    "nonNegInt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "spaceCategory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "fileCount",
+        "nameCount",
+        "bytesKnown",
+        "actionability",
+        "insight",
+        "subgroups"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "apps",
+            "developer",
+            "photos",
+            "videos",
+            "music",
+            "documents",
+            "downloads",
+            "system_data",
+            "caches",
+            "trash",
+            "other"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "allocatedBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "apparentBytes": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "fileCount": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "nameCount": {
+          "$ref": "#/$defs/nonNegInt"
+        },
+        "bytesKnown": {
+          "type": "boolean"
+        },
+        "unknownReason": {
+          "enum": [
+            "tcc_or_permission",
+            "hardlink_dedup_cap",
+            "incomparable_domain",
+            "invalid_residual",
+            "placeholder_allocation_unknown",
+            "not_applicable_for_scope"
+          ]
+        },
+        "actionability": {
+          "const": "info_only"
+        },
+        "insight": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "subgroups": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "bytesKnown": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": ["allocatedBytes", "apparentBytes"],
+            "not": {
+              "required": ["unknownReason"]
+            }
+          },
+          "else": {
+            "required": ["unknownReason"],
+            "not": {
+              "required": ["allocatedBytes"]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

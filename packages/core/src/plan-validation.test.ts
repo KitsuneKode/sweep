@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ScanPlan } from "@kitsunekode/sweep-protocol";
+import { SCAN_PLAN_SCHEMA, type ScanPlan } from "@kitsunekode/sweep-protocol";
 import {
   PlanValidationError,
   loadPlan,
@@ -103,6 +103,15 @@ describe("plan validation", () => {
     const plan = validatePlan(validPlan());
     expect(plan.protocolVersion).toBe("1");
     expect(plan.candidates).toHaveLength(1);
+  });
+
+  test("space_handoff is outside accepted apply authority", () => {
+    expect(JSON.stringify(SCAN_PLAN_SCHEMA)).not.toContain("space_handoff");
+    const forged = {
+      ...validPlan(),
+      policyProfile: "space_handoff",
+    } as unknown as ScanPlan;
+    expect(() => validatePlan(forged)).toThrow(PlanValidationError);
   });
 
   test("validatePlan accepts the optional modifiedMs on a candidate", () => {

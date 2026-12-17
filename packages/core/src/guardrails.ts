@@ -412,6 +412,36 @@ export function assertSafeCwd(targetPath: string): void {
 }
 
 /**
+ * Validate a target for the strictly read-only space report. This deliberately
+ * does not weaken `assertSafeCwd`: home and volume roots are permitted here only
+ * because the operation cannot produce a plan, queue, or apply authority. The
+ * first implementation is Linux-only and refuses process-relative/virtual roots
+ * whose entries do not represent stable user storage.
+ */
+export function assertSafeReadOnlyRoot(targetPath: string): void {
+  if (targetPath.includes("\x00")) {
+    throw new GuardrailError(`Path contains null byte: ${JSON.stringify(targetPath)}`);
+  }
+  if (process.platform !== "linux") {
+    throw new GuardrailError(
+      "sweep space is currently available only on Linux; other platforms need a qualified native space engine",
+    );
+  }
+  const resolved = normalize(resolve(stripWindowsVerbatimPrefix(targetPath)));
+  if (pathUsesProcessRelativeRoot(resolved)) {
+    throw new GuardrailError("space report target resolves through a process-relative path");
+  }
+  assertTargetDirectory(resolved);
+  const canonical = normalize(stripWindowsVerbatimPrefix(realpathSync(resolved)));
+  const lexical = CASE_FOLD_BLOCKED ? canonical.toLowerCase() : canonical;
+  for (const root of ["/proc", "/sys", "/dev"]) {
+    if (lexical === root || lexical.startsWith(`${root}/`)) {
+      throw new GuardrailError(`Refusing virtual filesystem root for space report: ${root}`);
+    }
+  }
+}
+
+/**
  * Assert that the target exists and is a directory. Kept separate from
  * assertSafeCwd, which is pure safety policy - tests assert the safety of
  * hypothetical paths that need not exist. statSync follows symlinks: a
