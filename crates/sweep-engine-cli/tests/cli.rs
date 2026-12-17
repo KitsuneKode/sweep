@@ -612,4 +612,59 @@ fn tracked_status_hints_and_scan_with_git_tracked_work_end_to_end() {
         .unwrap_or_else(|| panic!("reasons array"))
         .iter()
         .any(|r| r == "contains-git-repository"));
+
+    // Also verify `--with-project-activity` combined with `--with-git-tracked`.
+    let combined_out = Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|e| panic!("cargo_bin: {e}"))
+        .args([
+            "scan",
+            repo_str,
+            "--with-git-tracked",
+            "--with-project-activity",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("run combined scan: {e}"));
+    assert!(combined_out.status.success());
+    let combined_plan: serde_json::Value =
+        serde_json::from_slice(&combined_out.stdout).unwrap_or_else(|e| panic!("json: {e}"));
+    let combined_cands = combined_plan["candidates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("candidates array"));
+    assert_eq!(combined_cands.len(), cands.len());
+    for cand in combined_cands {
+        assert_eq!(cand["projectRoot"], repo_str);
+        assert!(cand["projectActiveMs"].as_u64().is_some());
+    }
+}
+
+#[test]
+fn with_project_activity_rejects_json_stream_and_capabilities_advertises_it() {
+    let caps_out = Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|e| panic!("cargo_bin: {e}"))
+        .arg("--capabilities")
+        .output()
+        .unwrap_or_else(|e| panic!("capabilities: {e}"));
+    assert!(caps_out.status.success());
+    let caps: serde_json::Value =
+        serde_json::from_slice(&caps_out.stdout).unwrap_or_else(|e| panic!("json: {e}"));
+    assert_eq!(caps["scanProjectActivity"], serde_json::json!(true));
+
+    let dir = tempdir().unwrap_or_else(|err| panic!("tempdir: {err}"));
+    Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|e| panic!("cargo_bin: {e}"))
+        .arg("scan")
+        .arg(dir.path())
+        .arg("--with-project-activity")
+        .write_stdin(
+            serde_json::json!({
+                "config": {"patterns": [], "ignore": [], "depth": -1},
+                "selectionPolicy": sweep_types::SelectionPolicy::default(),
+                "jsonStream": true
+            })
+            .to_string(),
+        )
+        .assert()
+        .code(3)
+        .stdout("")
+        .stderr("error: --with-project-activity cannot be combined with jsonStream\n");
 }

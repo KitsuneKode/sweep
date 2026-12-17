@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { mapPool } from "./async-pool.js";
 import { gitTrackedPathsAsync, type NestedGitCheckStatus } from "./git-tracked.js";
 import { ProjectActivityIndex } from "./project-activity.js";
@@ -51,6 +51,8 @@ export interface PlanInsightsOptions {
   nestedGitHints?: ReadonlyMap<string, NestedGitCheckStatus>;
   /** True when the native scan already classified git-tracked / nested-`.git` candidates. */
   skipGitTracked?: boolean;
+  /** True when the bound native scan already computed `projectRoot` and `projectActiveMs`. */
+  skipProjectActivity?: boolean;
 }
 
 export async function buildPlan(
@@ -104,6 +106,7 @@ export async function applyPlanInsights(
   const candidates = await withProjectActivity(
     normalizeSelectionDefaults(trackedApplied),
     options?.signal,
+    options?.skipProjectActivity === true,
   );
   const selectedCandidateIds = compileSelectedCandidateIds(candidates, plan.selectionPolicy);
   const riskCounts = countRiskTiers(candidates);
@@ -121,6 +124,26 @@ export async function applyPlanInsights(
   };
 }
 
+function hasNativeProjectActivity(candidates: readonly ScanCandidate[]): boolean {
+  return candidates.every(({ path, projectRoot, projectActiveMs }) => {
+    // The supplied root will be queried by WorktreeIndex. Only a canonical
+    // ancestor of the artifact can be a project, including on other drives.
+    if (
+      !projectRoot ||
+      !isAbsolute(projectRoot) ||
+      projectRoot.includes("\0") ||
+      resolve(projectRoot) !== projectRoot
+    )
+      return false;
+    const child = relative(projectRoot, dirname(path));
+    if (isAbsolute(child) || child === ".." || child.startsWith(`..${sep}`)) return false;
+    return (
+      projectActiveMs === undefined ||
+      (Number.isSafeInteger(projectActiveMs) && projectActiveMs >= 0)
+    );
+  });
+}
+
 /**
  * Stamp each candidate with when its project was last worked on, and, for a
  * linked worktree, the repository it belongs to and whether its branch is
@@ -129,10 +152,20 @@ export async function applyPlanInsights(
 async function withProjectActivity(
   candidates: ScanCandidate[],
   signal?: AbortSignal,
+  skipProjectActivity = false,
 ): Promise<ScanCandidate[]> {
-  const index = new ProjectActivityIndex(new Set(candidates.map((candidate) => candidate.path)));
   const worktrees = new WorktreeIndex(undefined, signal ? { signal } : {});
-  const activity = candidates.map((candidate) => index.forArtifact(candidate.path));
+  const reuseNativeActivity = skipProjectActivity && hasNativeProjectActivity(candidates);
+  let activity: Array<{ root: string; activeMs: number | undefined }>;
+  if (reuseNativeActivity) {
+    activity = candidates.map((candidate) => ({
+      root: candidate.projectRoot!,
+      activeMs: candidate.projectActiveMs,
+    }));
+  } else {
+    const index = new ProjectActivityIndex(new Set(candidates.map((candidate) => candidate.path)));
+    activity = candidates.map((candidate) => index.forArtifact(candidate.path));
+  }
   const uniqueRoots = [...new Set(activity.map((entry) => entry.root))];
   const worktreeByRoot = new Map<string, WorktreeInfo | undefined>();
   await mapPool(

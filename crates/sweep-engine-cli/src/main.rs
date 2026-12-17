@@ -115,6 +115,7 @@ fn run() -> Result<(), CliFailure> {
             "applyPreparation": true,
             "applyActivity": true,
             "scanGitTracked": true,
+            "scanProjectActivity": true,
             "trackedStatusHints": true
         })),
         Some("--version" | "-V") => {
@@ -455,15 +456,21 @@ struct ScanCompletedSummary {
 fn run_scan() -> Result<(), CliFailure> {
     let target_dir = arg(2)?
         .ok_or_else(|| CliFailure::invalid_input("scan requires a target directory argument"))?;
-    let with_git_tracked = match arg(3)?.as_deref() {
-        None => false,
-        Some("--with-git-tracked") => true,
-        Some(other) => {
-            return Err(CliFailure::invalid_input(format!(
-                "unknown scan option: {other}"
-            )));
+    let mut with_git_tracked = false;
+    let mut with_project_activity = false;
+    let mut arg_index = 3;
+    while let Some(flag) = arg(arg_index)? {
+        match flag.as_str() {
+            "--with-git-tracked" => with_git_tracked = true,
+            "--with-project-activity" => with_project_activity = true,
+            other => {
+                return Err(CliFailure::invalid_input(format!(
+                    "unknown scan option: {other}"
+                )));
+            }
         }
-    };
+        arg_index += 1;
+    }
 
     let (config, selection_policy, exact, json_stream, limits) = match read_stdin_if_present()? {
         Some(input) => {
@@ -492,6 +499,11 @@ fn run_scan() -> Result<(), CliFailure> {
     if with_git_tracked && json_stream {
         return Err(CliFailure::invalid_input(
             "--with-git-tracked cannot be combined with jsonStream",
+        ));
+    }
+    if with_project_activity && json_stream {
+        return Err(CliFailure::invalid_input(
+            "--with-project-activity cannot be combined with jsonStream",
         ));
     }
 
@@ -596,6 +608,7 @@ fn run_scan() -> Result<(), CliFailure> {
                     hooks,
                     limits,
                     git_tracked: false,
+                    project_activity: false,
                 },
             );
             // Drop wakes the timer immediately on success or failure. A
@@ -639,6 +652,7 @@ fn run_scan() -> Result<(), CliFailure> {
             hooks: ScanHooks::default(),
             limits,
             git_tracked: with_git_tracked,
+            project_activity: with_project_activity,
         },
     )
     .map_err(CliFailure::from)?;

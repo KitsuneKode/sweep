@@ -5,6 +5,7 @@ mod classify;
 pub mod discovery;
 pub mod git_index;
 mod guardrails;
+pub mod project_activity;
 
 use camino::Utf8Path;
 use sha2::{Digest, Sha256};
@@ -28,6 +29,9 @@ pub struct ScanOptions<'a> {
     /// When true, classify non-blocked candidates for git-tracked files and nested `.git`
     /// repositories in-process, reusing `.git` observations from directory sizing.
     pub git_tracked: bool,
+    /// When true, compute per-project human-activity timestamps and project roots
+    /// in-process in parallel across unique project roots (mirrors JS `ProjectActivityIndex`).
+    pub project_activity: bool,
 }
 
 /// `(scanned_dirs, found, skipped_dirs, current_dir)` - aligned with the
@@ -265,8 +269,32 @@ pub fn scan_to_plan_with_config(
             )
         })
         .collect();
-    if options.git_tracked {
-        apply_git_tracked_blocking(&mut candidates, &nested_hints);
+    match (options.git_tracked, options.project_activity) {
+        (true, true) => {
+            let paths: Vec<std::path::PathBuf> = candidates
+                .iter()
+                .map(|c| std::path::PathBuf::from(&c.entry.path))
+                .collect();
+            let options_pa = project_activity::ProjectActivityOptions::default();
+            let activities = std::thread::scope(|scope| {
+                let activity_handle = scope.spawn(|| {
+                    project_activity::compute_project_activities_with_max_workers(
+                        &paths,
+                        &options_pa,
+                        8,
+                    )
+                });
+                apply_git_tracked_blocking(&mut candidates, &nested_hints);
+                match activity_handle.join() {
+                    Ok(results) => results,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            });
+            project_activity::stamp_project_activities(&mut candidates, activities);
+        }
+        (true, false) => apply_git_tracked_blocking(&mut candidates, &nested_hints),
+        (false, true) => project_activity::apply_project_activity(&mut candidates),
+        (false, false) => {}
     }
 
     let has_partial_candidate = candidates

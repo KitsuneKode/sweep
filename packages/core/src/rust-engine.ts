@@ -738,10 +738,12 @@ export async function scanToPlanViaRust(
   });
 
   if (!wantsStream) {
-    const canScanGitTracked = readRustEngineCapabilities()?.scanGitTracked === true;
-    const scanArgs = canScanGitTracked
-      ? ["scan", absoluteTarget, "--with-git-tracked"]
-      : ["scan", absoluteTarget];
+    const caps = readRustEngineCapabilities();
+    const canScanGitTracked = caps?.scanGitTracked === true;
+    const canScanProjectActivity = caps?.scanProjectActivity === true;
+    const scanArgs = ["scan", absoluteTarget];
+    if (canScanGitTracked) scanArgs.push("--with-git-tracked");
+    if (canScanProjectActivity) scanArgs.push("--with-project-activity");
     const scan = runEngineAsync(scanArgs, stdin, undefined, {
       signal: options.signal,
     });
@@ -765,6 +767,7 @@ export async function scanToPlanViaRust(
     const enriched = await applyPlanInsights(validatePlan(parsed), {
       ...(options.signal ? { signal: options.signal } : {}),
       ...(canScanGitTracked ? { skipGitTracked: true } : {}),
+      ...(canScanProjectActivity ? { skipProjectActivity: true } : {}),
     });
     if (options.signal?.aborted) throw new GuardrailError("Scan interrupted", 1);
     return enriched;

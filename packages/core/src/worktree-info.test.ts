@@ -1442,6 +1442,64 @@ describe.skipIf(!hasGit)("worktree info", () => {
       expect(winCommands).toContain("cat-file");
     },
   );
+
+  test("origin/HEAD symref from for-each-ref avoids extra symbolic-ref spawn, and missing remote/config fails closed", async () => {
+    const remote = join(root, "symref-remote.git");
+    git(root, "init", "-q", "--bare", remote);
+    configureTestRepo(remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
+
+    const wt = join(root, "wt-origin-symref");
+    git(repo, "worktree", "add", "-q", "-b", "wt-origin-symref", wt);
+    commit(wt, "feature.txt", "ok\n");
+    settleWorktree(wt);
+    git(repo, "merge", "-q", "--ff-only", "wt-origin-symref");
+    git(repo, "push", "-q", "origin", "main");
+
+    // 1. Default real for-each-ref includes %(symref), skipping symbolic-ref.
+    const invoked: string[] = [];
+    const spyRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      const cmd = args.find((a) => !a.startsWith("-") && a !== wt);
+      if (cmd) invoked.push(cmd);
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(spyRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+      state: "merged",
+    });
+    expect(invoked).not.toContain("symbolic-ref");
+
+    // 2. If config fails while remote succeeds, readBranches fails closed (unknown state).
+    const failConfigRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      if (args[0] === "config") return undefined;
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(failConfigRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+    });
+  });
 });
 
 test.skipIf(process.platform === "win32")(
