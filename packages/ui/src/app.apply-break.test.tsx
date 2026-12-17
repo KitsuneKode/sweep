@@ -123,6 +123,22 @@ async function mountWithApply(
     if (failed) throw new Error("Injected view failure");
     return null;
   }
+  let updatePolicy!: (policy: NonNullable<UiScanControl["applyPolicy"]>) => void;
+  function ControlledApp() {
+    const [scan, setScan] = useState(control);
+    updatePolicy = (policy) => setScan({ ...control, applyPolicy: policy });
+    return (
+      <SweepApp
+        init={{ startUnselected: false }}
+        {...(initialView ? { initialView } : {})}
+        plan={fixturePlan}
+        scan={scan}
+        {...(initiallyScanning ? { initiallyScanning: true } : {})}
+        operations={operations}
+        onDone={onDone}
+      />
+    );
+  }
   const setup = await testRender(
     <UiErrorBoundary
       onError={(error) => {
@@ -131,15 +147,7 @@ async function mountWithApply(
       }}
     >
       <CrashProbe />
-      <SweepApp
-        init={{ startUnselected: false }}
-        {...(initialView ? { initialView } : {})}
-        plan={fixturePlan}
-        scan={control}
-        {...(initiallyScanning ? { initiallyScanning: true } : {})}
-        operations={operations}
-        onDone={onDone}
-      />
+      <ControlledApp />
     </UiErrorBoundary>,
     {
       width: 120,
@@ -170,6 +178,7 @@ async function mountWithApply(
   return {
     setup,
     failView,
+    updatePolicy,
     settle,
     openSingleConfirm,
     applyCalls,
@@ -1333,6 +1342,20 @@ describe("reviewed apply epoch invalidation", () => {
     });
     await settle();
   };
+
+  test("a policy-only update invalidates an open confirmation before the next key", async () => {
+    const { setup, settle, openSingleConfirm, updatePolicy, applyCalls } = await mountWithApply(
+      () => {},
+      { maxSizeGB: 5, forceLarge: false },
+    );
+    await openSingleConfirm();
+    expect(setup.captureCharFrame()).toContain("Delete 1 item");
+    await act(async () => updatePolicy({ maxSizeGB: 6, forceLarge: false }));
+    await settle();
+    expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
+    expect(setup.captureCharFrame()).toContain("review the queue again");
+    expect(applyCalls).toHaveLength(0);
+  });
 
   test("a live queue mutation after review revokes the queued confirmation", async () => {
     const fixture = createPlan();

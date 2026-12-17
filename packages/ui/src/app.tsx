@@ -1564,6 +1564,8 @@ export function SweepApp({
     state,
     plan,
     activeEngine,
+    scan?.applyPolicy?.maxSizeGB,
+    scan?.applyPolicy?.forceLarge,
     dryRun,
     trashMode,
     sizeLimitOverridden,
