@@ -492,6 +492,28 @@ fn tracked_ignores_inherited_git_env_and_handles_nested_and_empty_index_gitfile(
 }
 
 #[test]
+fn scan_refuses_streaming_with_git_tracking_before_emitting_events() {
+    let dir = tempdir().unwrap_or_else(|err| panic!("tempdir: {err}"));
+    Command::cargo_bin("sweep-engine")
+        .unwrap_or_else(|err| panic!("cargo_bin: {err}"))
+        .arg("scan")
+        .arg(dir.path())
+        .arg("--with-git-tracked")
+        .write_stdin(
+            serde_json::json!({
+                "config": {"patterns": [], "ignore": [], "depth": -1},
+                "selectionPolicy": sweep_types::SelectionPolicy::default(),
+                "jsonStream": true
+            })
+            .to_string(),
+        )
+        .assert()
+        .code(3)
+        .stdout("")
+        .stderr("error: --with-git-tracked cannot be combined with jsonStream\n");
+}
+
+#[test]
 fn tracked_status_hints_and_scan_with_git_tracked_work_end_to_end() {
     let has_git = std::process::Command::new("git")
         .arg("--version")
@@ -538,6 +560,7 @@ fn tracked_status_hints_and_scan_with_git_tracked_work_end_to_end() {
     git(&["config", "commit.gpgsign", "false"]);
     git(&[
         "add",
+        "-f",
         ".gitignore",
         "package.json",
         "Cargo.toml",

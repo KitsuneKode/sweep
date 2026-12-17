@@ -2941,23 +2941,18 @@ mod tests {
             let unreadable = locked_nm.join("secret");
             fs::create_dir_all(unreadable.as_std_path())
                 .unwrap_or_else(|err| panic!("mkdir failed: {err}"));
-            let is_root = fs::metadata("/proc/self")
-                .map(|m| {
-                    use std::os::unix::fs::MetadataExt;
-                    m.uid() == 0
-                })
-                .unwrap_or(false);
-            if !is_root {
-                fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o000))
-                    .unwrap_or_else(|err| panic!("chmod 000 failed: {err}"));
+            fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o000))
+                .unwrap_or_else(|err| panic!("chmod 000 failed: {err}"));
+            // Elevated users may still be able to enumerate this directory.
+            if fs::read_dir(unreadable.as_std_path()).is_err() {
                 let mut locked_walk =
                     walk_matched_entries(root.join("locked").as_path(), &WalkConfig::default());
                 apply_size_estimates(&mut locked_walk.entries, false);
-                fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o755))
-                    .unwrap_or_else(|err| panic!("chmod 755 failed: {err}"));
                 assert_eq!(locked_walk.entries.len(), 1);
                 assert_eq!(locked_walk.entries[0].nested_git, None);
             }
+            fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|err| panic!("chmod 755 failed: {err}"));
         }
     }
 }

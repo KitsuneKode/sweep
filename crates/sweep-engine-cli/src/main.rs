@@ -489,6 +489,12 @@ fn run_scan() -> Result<(), CliFailure> {
         ),
     };
 
+    if with_git_tracked && json_stream {
+        return Err(CliFailure::invalid_input(
+            "--with-git-tracked cannot be combined with jsonStream",
+        ));
+    }
+
     // The JS side rejects patterns past this length at config load; the engine
     // re-checks because stdin JSON is itself an untrusted boundary - nothing
     // stops a caller from feeding a megabyte glob straight to the walk.

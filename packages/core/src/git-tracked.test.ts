@@ -1124,7 +1124,7 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
       for (let i = 0; i < 6; i++) {
         const repo = join(multi, `repo-${i}`);
         mkdirSync(repo, { recursive: true });
-        spawnSync("git", ["-C", repo, "init", "-q"], { env: gitEnv() });
+        spawnSync("git", ["-C", repo, "init", "-q"], { env: isolatedGitEnv() });
         writeFileSync(join(repo, ".gitignore"), "node_modules\ntarget\n");
         writeFileSync(join(repo, "package.json"), "{}\n");
         writeFileSync(join(repo, "Cargo.toml"), '[package]\nname="x"\nversion="0.1.0"\n');
@@ -1142,9 +1142,18 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
         }
         spawnSync(
           "git",
-          ["-C", repo, "add", ".gitignore", "package.json", "Cargo.toml", ".turbo/tracked.js"],
+          [
+            "-C",
+            repo,
+            "add",
+            "-f",
+            ".gitignore",
+            "package.json",
+            "Cargo.toml",
+            ".turbo/tracked.js",
+          ],
           {
-            env: gitEnv(),
+            env: isolatedGitEnv(),
           },
         );
         spawnSync(
@@ -1162,7 +1171,7 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
             "-qm",
             "init",
           ],
-          { env: gitEnv() },
+          { env: isolatedGitEnv() },
         );
         candidates.push(dist, nm, target);
       }
@@ -1218,11 +1227,22 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
     // Unset core.ignorecase on macOS/Windows defaults ignoreCase=true, on Linux defaults false.
     const distLower = join(root, "dist");
     mkdirSync(distLower, { recursive: true });
-    const unsetRes = gitTrackedPathsViaGit([distLower]);
-    if (process.platform === "darwin" || process.platform === "win32") {
-      expect(unsetRes.tracked).toEqual(new Set([distLower]));
-    } else {
-      expect(unsetRes.tracked).toEqual(new Set());
+    // The production query strips GIT_CONFIG_* and reads HOME and XDG directly.
+    const { HOME, XDG_CONFIG_HOME } = process.env;
+    try {
+      process.env.HOME = root;
+      process.env.XDG_CONFIG_HOME = root;
+      const unsetRes = gitTrackedPathsViaGit([distLower]);
+      if (process.platform === "darwin" || process.platform === "win32") {
+        expect(unsetRes.tracked).toEqual(new Set([distLower]));
+      } else {
+        expect(unsetRes.tracked).toEqual(new Set());
+      }
+    } finally {
+      if (HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = HOME;
+      if (XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = XDG_CONFIG_HOME;
     }
     git("config", "core.ignorecase", "false");
     const explicitFalseRes = gitTrackedPathsViaGit([distLower]);
