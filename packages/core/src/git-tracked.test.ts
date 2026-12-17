@@ -179,13 +179,17 @@ for (const impl of IMPLEMENTATIONS) {
       expectDistOnly();
     });
 
-    test("a linked worktree reads its own index", () => {
+    test("a linked worktree reads its own index", async () => {
       commitDist();
       const tree = join(root, "..", `${root.split(/[\\/]/).pop()}-wt`);
       git("worktree", "add", "-q", tree);
       try {
         write(`../${tree.split(/[\\/]/).pop()}/node_modules/x.js`);
         expectDistOnly(tree);
+        if (impl.name === "git") {
+          const paths = [join(tree, "dist"), join(tree, "node_modules")];
+          expect(await gitTrackedPathsViaGitAsync(paths)).toEqual(gitTrackedPathsViaGit(paths));
+        }
       } finally {
         rmSync(tree, { recursive: true, force: true });
       }
@@ -1114,6 +1118,103 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
       rmSync(altWorktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "async Git never lists an unverified repository",
+    async () => {
+      const bin = join(root, "bin");
+      const marker = join(bin, "git.listed");
+      write("dist/output.js");
+      write(
+        "bin/git",
+        `#!/bin/sh
+case " $* " in
+  *" rev-parse "*) exit 1 ;;
+  *" ls-files "*) touch "$0.listed"; exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const saved = process.env.PATH;
+      try {
+        process.env.PATH = `${bin}${delimiter}${saved}`;
+        const dir = join(root, "dist");
+        const result = await gitTrackedPathsViaGitAsync([dir]);
+        expect(result.unknown.has(dir)).toBe(true);
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        if (saved === undefined) delete process.env.PATH;
+        else process.env.PATH = saved;
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "async Git binds the listing to the verified directory and discards incomplete evidence",
+    async () => {
+      const bin = join(root, "bin");
+      const dir = join(root, "dist");
+      write("dist/output.js");
+      write(
+        "bin/git",
+        `#!/bin/sh
+root=$(dirname "$(dirname "$0")")
+case " $* " in
+  *" rev-parse "*) printf '%s\\n' "$root" "$root/.git" ;;
+  *" --git-dir=$root/.git "*" ls-files "*)
+    if test -f "$0.swap"; then
+      mv "$root/.git" "$root/previous-git" && mkdir "$root/.git" || exit 1
+    fi
+    cat "$0.output" ;;
+  *) exit 1 ;;
+esac
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const saved = process.env.PATH;
+      try {
+        process.env.PATH = `${bin}${delimiter}${saved}`;
+        const output = join(bin, "git.output");
+        const listing = "source/é.js\0".repeat(24000) + "dist/output.js\0";
+        writeFileSync(output, listing);
+        expect((await gitTrackedPathsViaGitAsync([dir])).tracked.has(dir)).toBe(true);
+        for (const tail of [
+          Buffer.from("partial"),
+          Buffer.from([0xff, 0]),
+          Buffer.from([0xc3]),
+          Buffer.from("x".repeat(65537) + "\0"),
+        ]) {
+          writeFileSync(output, Buffer.concat([Buffer.from("dist/output.js\0"), tail]));
+          const result = await gitTrackedPathsViaGitAsync([dir]);
+          expect(result.tracked.size).toBe(0);
+          expect(result.unknown.has(dir)).toBe(true);
+        }
+        writeFileSync(output, "");
+        writeFileSync(join(bin, "git.swap"), "");
+        expect((await gitTrackedPathsViaGitAsync([dir])).unknown.has(dir)).toBe(true);
+        expect(existsSync(join(root, "previous-git"))).toBe(true);
+      } finally {
+        if (saved === undefined) delete process.env.PATH;
+        else process.env.PATH = saved;
+      }
+    },
+  );
+
+  test("streamed matches honor case and Unicode folding independently", async () => {
+    write("café/output.js");
+    expect(git("add", "-f", "café/output.js").status).toBe(0);
+    const candidates = ["CAFÉ", "cafe\u0301", "CAFE\u0301"].map((name) => join(root, name));
+    for (const ignoreCase of ["true", "false"]) {
+      for (const precompose of ["true", "false"]) {
+        expect(git("config", "core.ignorecase", ignoreCase).status).toBe(0);
+        expect(git("config", "core.precomposeunicode", precompose).status).toBe(0);
+        expect(await gitTrackedPathsViaGitAsync(candidates)).toEqual(
+          gitTrackedPathsViaGit(candidates),
+        );
+      }
     }
   });
 

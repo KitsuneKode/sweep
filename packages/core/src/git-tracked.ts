@@ -123,6 +123,8 @@ export const GIT_ENV: NodeJS.ProcessEnv = gitEnv();
 
 const TIMEOUT_MS = 10_000;
 const MAX_GIT_STDOUT_BYTES = 256 * 1024 * 1024;
+// Limit the unfinished record carried between stdout chunks per worker.
+const MAX_GIT_PATH_CHARS = 64 * 1024;
 const MAX_GIT_META_BYTES = 4 * 1024 * 1024;
 const MAX_NESTED_GIT_DIRS = 100_000;
 const MAX_NESTED_GIT_ENTRIES = 1_000_000;
@@ -482,6 +484,7 @@ function runProcessAsync(
     stdin?: string;
     timeoutMs: number;
     maxBytes: number;
+    consume?: (chunk: Buffer) => void;
   },
 ): Promise<string | null> {
   return new Promise((resolvePromise) => {
@@ -504,14 +507,16 @@ function runProcessAsync(
       clearTimeout(timer);
       resolvePromise(value);
     };
-    const timer = setTimeout(() => {
+    const abort = () => {
+      if (settled) return;
       try {
         proc.kill("SIGKILL");
       } catch {
         // Child may already be exiting.
       }
       finish(null);
-    }, options.timeoutMs);
+    };
+    const timer = setTimeout(abort, options.timeoutMs);
     timer.unref();
     if (options.stdin !== undefined && proc.stdin) {
       proc.stdin.on("error", () => {
@@ -522,24 +527,23 @@ function runProcessAsync(
     proc.stdout?.on("data", (chunk: Buffer) => {
       if (settled) return;
       stdoutBytes += chunk.length;
-      if (stdoutBytes > options.maxBytes) {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // Child may already be exiting.
-        }
-        finish(null);
-        return;
+      if (stdoutBytes > options.maxBytes) return abort();
+      try {
+        if (options.consume) options.consume(chunk);
+        else chunks.push(chunk);
+      } catch {
+        abort();
       }
-      chunks.push(chunk);
     });
+    proc.stdout?.on("error", abort);
     proc.on("error", () => finish(null));
     proc.on("close", (code, signal) => {
+      if (settled) return;
       if (code !== 0 || signal !== null) {
         finish(null);
         return;
       }
-      finish(Buffer.concat(chunks).toString("utf8"));
+      finish(options.consume ? "" : Buffer.concat(chunks).toString("utf8"));
     });
   });
 }
@@ -677,6 +681,15 @@ function matchEntries(
   tracked: Set<string>,
 ): void {
   if (rels.length === 0) return;
+  const match = entryMatcher(rels, rules, tracked);
+  for (const file of entries) match(file);
+}
+
+function entryMatcher(
+  rels: ReadonlyArray<{ rel: string; path: string }>,
+  rules: FoldingRules,
+  tracked: Set<string>,
+): (file: string) => void {
   const byKey = new Map<string, string[]>();
   for (const item of rels) {
     const key = foldPath(item.rel, rules);
@@ -684,7 +697,7 @@ function matchEntries(
     if (list) list.push(item.path);
     else byKey.set(key, [item.path]);
   }
-  for (const file of entries) {
+  return (file) => {
     let prefix = foldPath(file, rules);
     for (;;) {
       const paths = byKey.get(prefix);
@@ -695,7 +708,7 @@ function matchEntries(
       if (cut < 0) break;
       prefix = prefix.slice(0, cut);
     }
-  }
+  };
 }
 
 const BASE_FOLDING_RULES: FoldingRules = { ignoreCase: false, precomposeUnicode: IS_MACOS };
@@ -921,6 +934,102 @@ export function gitTrackedPathsViaGit(
   return { tracked, unknown, containsGitRepo };
 }
 
+// The .git entry can be a directory or a gitfile linking a worktree.
+// Reject a replacement or rewrite while the asynchronous queries run.
+function gitMarker(root: string): string | undefined {
+  try {
+    const stat = lstatSync(join(root, ".git"), { bigint: true });
+    if (!stat.isDirectory() && !stat.isFile()) return undefined;
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+// Retain candidate matches, never a whole index per worker. Git config is
+// only needed for ambiguous names, so collect the possible folding outcomes
+// in one pass without launching another Git process for exact matches.
+async function streamTrackedMembers(
+  gitBinary: string,
+  args: readonly string[],
+  root: string,
+  env: NodeJS.ProcessEnv,
+  repoRootMembers: readonly string[],
+  rels: ReadonlyArray<{ rel: string; path: string }>,
+): Promise<Set<string> | null> {
+  const outcome = (rules: FoldingRules) => {
+    const paths = new Set<string>();
+    return { paths, match: entryMatcher(rels, rules, paths) };
+  };
+  // A file below the deepest candidate cannot add a match beyond that
+  // prefix. Avoid normalizing and hashing irrelevant filename suffixes.
+  const depth = rels.reduce((max, item) => Math.max(max, item.rel.split("/").length), 0);
+  const exact = outcome(BASE_FOLDING_RULES);
+  const folded = outcome(MAX_FOLDING_RULES);
+  const caseOnly = IS_MACOS ? folded : outcome({ ignoreCase: true, precomposeUnicode: false });
+  const unicodeOnly = IS_MACOS ? exact : outcome({ ignoreCase: false, precomposeUnicode: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let tail = "";
+  let hasEntries = false;
+  const status = await runProcessAsync(
+    gitBinary,
+    [...args, "-C", root, "ls-files", "-z", "--cached", "--full-name"],
+    {
+      env,
+      timeoutMs: TIMEOUT_MS,
+      maxBytes: MAX_GIT_STDOUT_BYTES,
+      consume(chunk) {
+        const text = tail + decoder.decode(chunk, { stream: true });
+        let start = 0;
+        for (;;) {
+          const end = text.indexOf("\0", start);
+          if (end < 0) break;
+          let file = text.slice(start, end);
+          if (!file || file.length > MAX_GIT_PATH_CHARS) throw new Error("Invalid Git index path");
+          hasEntries = true;
+          start = end + 1;
+          if (depth === 0) continue;
+          let slash = -1;
+          for (let i = 0; i < depth; i++) {
+            slash = file.indexOf("/", slash + 1);
+            if (slash < 0) break;
+          }
+          if (slash >= 0) file = file.slice(0, slash);
+          exact.match(file);
+          folded.match(file);
+          if (!IS_MACOS) {
+            caseOnly.match(file);
+            unicodeOnly.match(file);
+          }
+        }
+        tail = text.slice(start);
+        if (tail.length > MAX_GIT_PATH_CHARS) throw new Error("Unterminated Git index path");
+      },
+    },
+  );
+  if (status === null || tail) return null;
+  try {
+    if (decoder.decode()) return null;
+  } catch {
+    return null;
+  }
+  const result = exact.paths;
+  if (hasEntries) for (const path of repoRootMembers) result.add(path);
+  if ([...folded.paths].some((path) => !result.has(path))) {
+    const rules = await readGitFoldingConfigAsync(gitBinary, args, root, env);
+    if (!rules) return null;
+    const extra = rules.ignoreCase
+      ? rules.precomposeUnicode
+        ? folded
+        : caseOnly
+      : rules.precomposeUnicode
+        ? unicodeOnly
+        : exact;
+    for (const path of extra.paths) result.add(path);
+  }
+  return result;
+}
+
 /**
  * Bounded-concurrency async equivalent of `gitTrackedPathsViaGit` for
  * multi-repository scan roots.
@@ -961,45 +1070,45 @@ export async function gitTrackedPathsViaGitAsync(
     for (const path of outOfRoot) unknown.add(path);
     if (repoRootMembers.length === 0 && rels.length === 0) return;
 
-    const [toplevelStdout, lsFilesStdout] = await Promise.all([
-      runGitSubcommandAsync(
-        gitBinary,
-        safeArgs,
-        root,
-        ["rev-parse", "--show-toplevel"],
-        env,
-        MAX_GIT_META_BYTES,
-      ),
-      runGitSubcommandAsync(
-        gitBinary,
-        safeArgs,
-        root,
-        ["ls-files", "-z", "--cached", "--full-name"],
-        env,
-        MAX_GIT_STDOUT_BYTES,
-      ),
-    ]);
-    if (!parseToplevelStdout(root, toplevelStdout)) {
+    // Verify before listing. Pin both later commands to the exact Git
+    // directory returned alongside the root, including for linked worktrees.
+    const marker = gitMarker(root);
+    const identity = await runGitSubcommandAsync(
+      gitBinary,
+      safeArgs,
+      root,
+      ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+      env,
+      MAX_GIT_META_BYTES,
+    );
+    const lines = identity?.split(/\r?\n/);
+    const gitDir = lines?.[1];
+    if (
+      !marker ||
+      lines?.length !== 3 ||
+      lines[2] !== "" ||
+      !parseToplevelStdout(root, lines[0] ?? null) ||
+      !gitDir ||
+      !isAbsolute(gitDir) ||
+      /[\0\r\n\uFFFD]/.test(gitDir)
+    ) {
       for (const path of members) unknown.add(path);
       return;
     }
 
-    const prepared = prepareLsFilesMatches(lsFilesStdout, repoRootMembers, rels);
-    if (prepared.failed) {
+    const matches = await streamTrackedMembers(
+      gitBinary,
+      [...safeArgs, `--git-dir=${gitDir}`],
+      root,
+      env,
+      repoRootMembers,
+      rels,
+    );
+    if (!matches || gitMarker(root) !== marker) {
       for (const path of members) unknown.add(path);
       return;
     }
-    if (prepared.needsFoldingConfig) {
-      const rules = await readGitFoldingConfigAsync(gitBinary, safeArgs, root, env);
-      if (
-        !finalizeFoldedMatches(prepared.entries, prepared.remaining, rules, prepared.repoTracked)
-      ) {
-        for (const path of members) unknown.add(path);
-        return;
-      }
-    }
-
-    for (const path of prepared.repoTracked) tracked.add(path);
+    for (const path of matches) tracked.add(path);
   });
 
   for (const path of tracked) unknown.delete(path);
