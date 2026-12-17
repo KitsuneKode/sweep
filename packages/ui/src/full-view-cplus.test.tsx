@@ -112,7 +112,7 @@ describe("Direction C+ full view", () => {
       expectFits(frame, width);
       expect(frame).toContain("reclaimable");
       expect(frame).toContain("node_modules");
-      expect(frame).toMatch(/✓\s+●\s+node_modules/);
+      expect(frame).toMatch(process.env.NO_COLOR ? /✓\s+i\s+node_modules/ : /✓\s+●\s+node_modules/);
       expect(frame).toContain("MiB");
       expect(frame).not.toMatch(/\d(?:\.\d)?(?:KiB|MiB|GiB)\b/);
       expect(frame).not.toContain(" NORMAL ");

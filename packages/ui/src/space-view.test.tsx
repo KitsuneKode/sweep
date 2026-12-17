@@ -186,7 +186,7 @@ describe("SpaceView", () => {
       await setup.renderOnce();
     });
     await paint();
-    expect(setup.captureCharFrame()).toContain("› ● Photos");
+    expect(setup.captureCharFrame()).toContain(process.env.NO_COLOR ? "› P Photos" : "› ● Photos");
   });
 
   test("incomplete and non-local reports remain explanatory only and expose no action key", async () => {

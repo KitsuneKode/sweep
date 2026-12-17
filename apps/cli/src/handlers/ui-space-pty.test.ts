@@ -55,8 +55,8 @@ function runSpacePty(options: {
     `XDG_CACHE_HOME=${shellQuote(join(scratch, "xdg-cache"))}`,
     `XDG_DATA_HOME=${shellQuote(join(scratch, "xdg-data"))}`,
     `XDG_STATE_HOME=${shellQuote(join(scratch, "xdg-state"))}`,
-    options.mode === "no-color" ? "NO_COLOR=1" : "env-no-color-placeholder",
-  ].filter((part) => part !== "env-no-color-placeholder");
+  ];
+  if (options.mode === "no-color") envParts.push("NO_COLOR=1");
   if (options.mode === "truecolor") envParts.push("COLORTERM=truecolor", "TERM=xterm-256color");
   else envParts.push("COLORTERM=", "TERM=xterm");
   const theme = options.mode === "ansi16-light" ? "light" : "dark";
@@ -64,7 +64,8 @@ function runSpacePty(options: {
   const command = [
     `stty cols ${options.width} rows ${options.height}`,
     `cd ${shellQuote(options.cwd ?? ROOT)}`,
-    `env ${envParts.join(" ")} bun ${shellQuote(BIN)} ui ${args.map(shellQuote).join(" ")} --theme ${theme}`,
+    // The parent runner may force ANSI or disable color for captured output.
+    `env -u NO_COLOR -u FORCE_COLOR ${envParts.join(" ")} bun ${shellQuote(BIN)} ui ${args.map(shellQuote).join(" ")} --theme ${theme}`,
   ].join("; ");
   const pipeline = `( sleep 1; printf 'cxdsa'; sleep 0.1; printf q ) | ${SCRIPT} -qefc ${shellQuote(command)} /dev/null`;
   try {
