@@ -32,6 +32,7 @@ import {
   KEY_GROUPS,
   LANDING_SCAN_FIXTURE,
   PHASES,
+  type RebuildCost,
   RACE,
   STREAM_EVENTS,
   formatBinaryBytes,
@@ -186,53 +187,82 @@ const COST_ICONS = {
 } as const;
 
 function StorageCard() {
-  const total = LANDING_SCAN_FIXTURE.totalBytes;
+  const { totalBytes, candidateCount, segments, artifacts } = LANDING_SCAN_FIXTURE;
+  const groups = segments.filter((segment) => segment.bytes > 0);
+  const [selected, setSelected] = useState<RebuildCost | null>(null);
+  const [hovered, setHovered] = useState<RebuildCost | null>(null);
+  const active = hovered ?? selected;
+  const files = artifacts.filter((artifact) => artifact.cost === active);
   return (
     <figure className="sw-storage-card" data-ui>
       <figcaption>
-        <span className="sw-storage-kicker">Real scan fixture · 5 artifacts</span>
+        <span className="sw-storage-kicker">Sample scan · {candidateCount} artifacts</span>
         <span className="sw-storage-headline">
-          <strong>{formatBinaryBytes(total)}</strong>
+          <strong>{formatBinaryBytes(totalBytes)}</strong>
           <span>reclaimable output</span>
         </span>
         <span className="sw-storage-sub">
-          {LANDING_SCAN_FIXTURE.candidateCount} safe candidates, queued only after review
+          Select a segment to see the folders. Nothing is queued.
         </span>
       </figcaption>
       <div
         className="sw-storage-bar"
-        role="img"
-        aria-label={`${formatBinaryBytes(total)} split by rebuild cost`}
+        role="group"
+        aria-label="Sample folders by rebuild cost"
+        onPointerLeave={() => setHovered(null)}
+        onPointerCancel={() => setHovered(null)}
+        onKeyDown={(event) => {
+          setHovered(null);
+          if (event.key === "Escape") setSelected(null);
+        }}
       >
-        {LANDING_SCAN_FIXTURE.segments
-          .filter((segment) => segment.bytes > 0)
-          .map((segment) => (
-            <span
-              key={segment.cost}
-              data-cost={segment.cost}
-              style={{ flexBasis: `${(segment.bytes / total) * 100}%` }}
-            />
-          ))}
+        {groups.map(({ cost, label, bytes }) => (
+          <button
+            type="button"
+            key={cost}
+            data-cost={cost}
+            data-muted={active && active !== cost ? "" : undefined}
+            style={{ flexBasis: `${(bytes / totalBytes) * 100}%` }}
+            aria-label={`${label}, ${formatBinaryBytes(bytes)}`}
+            aria-pressed={selected === cost}
+            aria-controls="sample-folders"
+            onPointerEnter={(event) => {
+              if (event.pointerType === "mouse") setHovered(cost);
+            }}
+            onClick={() => {
+              setHovered(null);
+              setSelected(selected === cost ? null : cost);
+            }}
+          />
+        ))}
       </div>
       <ul className="sw-storage-legend">
-        {LANDING_SCAN_FIXTURE.segments
-          .filter((segment) => segment.bytes > 0)
-          .map((segment) => {
-            const Icon = COST_ICONS[segment.cost];
-            return (
-              <li key={segment.cost} data-cost={segment.cost}>
-                <Icon aria-hidden="true" />
-                <span>{segment.label}</span>
-                <strong>{formatBinaryBytes(segment.bytes)}</strong>
-              </li>
-            );
-          })}
+        {groups.map(({ cost, label, bytes }) => {
+          const Icon = COST_ICONS[cost];
+          return (
+            <li key={cost} data-cost={cost} data-active={active === cost || undefined}>
+              <Icon aria-hidden="true" />
+              <span>{label}</span>
+              <strong>{formatBinaryBytes(bytes)}</strong>
+            </li>
+          );
+        })}
       </ul>
-      <p className="sw-storage-insight">
-        <span aria-hidden="true" />
-        {formatBinaryBytes(LANDING_SCAN_FIXTURE.installAndBuildBytes)} of that{" "}
-        {formatBinaryBytes(total)} is in node_modules and target folders.
-      </p>
+      <div className="sw-storage-insight" id="sample-folders" role="status" aria-atomic="true">
+        {active ? (
+          files.map(({ path, bytes }) => (
+            <div key={path}>
+              <code>{path}</code>
+              <strong>{formatBinaryBytes(bytes)}</strong>
+            </div>
+          ))
+        ) : (
+          <p>
+            {formatBinaryBytes(LANDING_SCAN_FIXTURE.installAndBuildBytes)} of the total is in{" "}
+            <code>node_modules</code> and <code>target</code> folders.
+          </p>
+        )}
+      </div>
     </figure>
   );
 }
