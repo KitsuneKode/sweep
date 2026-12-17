@@ -558,14 +558,8 @@ fn tracked_status_hints_and_scan_with_git_tracked_work_end_to_end() {
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "t"]);
     git(&["config", "commit.gpgsign", "false"]);
-    git(&[
-        "add",
-        "-f",
-        ".gitignore",
-        "package.json",
-        "Cargo.toml",
-        ".turbo/out.js",
-    ]);
+    git(&["add", ".gitignore", "package.json", "Cargo.toml"]);
+    git(&["add", "-f", ".turbo/out.js"]);
     git(&["commit", "-qm", "init"]);
 
     let hints_stdin = format!(

@@ -1204,13 +1204,8 @@ mod tests {
         git(&["config", "user.email", "t@example.com"]);
         git(&["config", "user.name", "t"]);
         git(&["config", "commit.gpgsign", "false"]);
-        git(&[
-            "add",
-            ".gitignore",
-            "package.json",
-            "Cargo.toml",
-            ".turbo/app.js",
-        ]);
+        git(&["add", ".gitignore", "package.json", "Cargo.toml"]);
+        git(&["add", "-f", ".turbo/app.js"]);
         git(&["commit", "-qm", "init"]);
 
         let root_utf8 = Utf8Path::from_path(&root).unwrap_or_else(|| panic!("utf8"));

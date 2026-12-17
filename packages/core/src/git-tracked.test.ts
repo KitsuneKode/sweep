@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -1124,7 +1124,9 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
       for (let i = 0; i < 6; i++) {
         const repo = join(multi, `repo-${i}`);
         mkdirSync(repo, { recursive: true });
-        spawnSync("git", ["-C", repo, "init", "-q"], { env: isolatedGitEnv() });
+        const runGit = (...args: string[]) =>
+          execFileSync("git", ["-C", repo, ...args], { env: isolatedGitEnv() });
+        runGit("init", "-q");
         writeFileSync(join(repo, ".gitignore"), "node_modules\ntarget\n");
         writeFileSync(join(repo, "package.json"), "{}\n");
         writeFileSync(join(repo, "Cargo.toml"), '[package]\nname="x"\nversion="0.1.0"\n');
@@ -1140,39 +1142,9 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
         if (i % 2 === 0) {
           mkdirSync(join(nm, "nested-repo", ".git"), { recursive: true });
         }
-        spawnSync(
-          "git",
-          [
-            "-C",
-            repo,
-            "add",
-            "-f",
-            ".gitignore",
-            "package.json",
-            "Cargo.toml",
-            ".turbo/tracked.js",
-          ],
-          {
-            env: isolatedGitEnv(),
-          },
-        );
-        spawnSync(
-          "git",
-          [
-            "-C",
-            repo,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "init",
-          ],
-          { env: isolatedGitEnv() },
-        );
+        runGit("add", ".gitignore", "package.json", "Cargo.toml");
+        runGit("add", "-f", ".turbo/tracked.js");
+        runGit("-c", "commit.gpgsign=false", "commit", "-qm", "init");
         candidates.push(dist, nm, target);
       }
 
