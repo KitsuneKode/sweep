@@ -1,5 +1,9 @@
 import { gitTrackedPaths } from "@kitsunekode/sweep-core/git-tracked";
-import { classifyEntry, restrictSelectionToIdle } from "@kitsunekode/sweep-core/planner";
+import {
+  classifyEntry,
+  restrictSelectionToIdle,
+  TRACKED_STATUS_UNKNOWN_REASON,
+} from "@kitsunekode/sweep-core/planner";
 import { assertPlanResources } from "@kitsunekode/sweep-core/plan";
 import { noteApplyBackendEntered, noteApplyReportTrusted } from "../apply-lifecycle.js";
 import { beginApplySession, type ApplySession } from "@kitsunekode/sweep-core/apply-session";
@@ -409,6 +413,19 @@ export function promptConfirm(question: string): Promise<boolean> {
   });
 }
 
+function explainUnknownTracking(plan: ScanPlan): void {
+  let count = 0;
+  for (const candidate of plan.candidates) {
+    if (candidate.reasons.includes(TRACKED_STATUS_UNKNOWN_REASON)) count++;
+  }
+  if (count > 0) {
+    console.log(
+      `Could not verify Git tracking for ${count} ${count === 1 ? "item" : "items"} (tracked-status-unknown).`,
+    );
+    console.log("Check Git access and any enclosing .git directory before cleaning.");
+  }
+}
+
 export async function runScanWithDisplay(
   targetDir: string,
   config: SweepConfig,
@@ -462,6 +479,7 @@ export async function runScanWithDisplay(
       elapsedMs: Math.round(performance.now() - startedAt),
     });
 
+    explainUnknownTracking(plan);
     return { result, plan };
   }
 
@@ -494,6 +512,7 @@ export async function runScanWithDisplay(
         engine: engineUsed,
         ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : {}),
       });
+      explainUnknownTracking(plan);
     }
 
     return { result, plan };
