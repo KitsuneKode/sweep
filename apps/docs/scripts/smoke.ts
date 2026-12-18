@@ -29,6 +29,11 @@ const pagePaths = ["/", "/integrations", ...(await paths(root))];
 let preview = false;
 for (const path of pagePaths) {
   const html = await readFile(resolve(client, `.${path}`, "index.html"), "utf8");
+  if (path === "/") {
+    assert.equal(html.match(/aria-controls="sample-folders"/g)?.length, 3);
+    assert.match(html, /id="sample-folders"[^>]*role="status"/);
+    assert.match(html, /Nothing is queued/);
+  }
   assert.match(html, /<h1[\s>]/, `${path}: prerendered heading is missing`);
   assert.match(html, /name="description"/, `${path}: description is missing`);
   assert.match(html, /property="og:locale" content="en_US"/, `${path}: og locale is missing`);
@@ -41,7 +46,7 @@ for (const path of pagePaths) {
   );
   assert.match(
     html,
-    /<title>[^<]*\bSweep\b[^<]*<\/title>/,
+    /<title>[^<]*\bsweep\b[^<]*<\/title>/,
     `${path}: branded page title is missing`,
   );
   assert(!/href="[^"#]*\.md(?:[#?"])/.test(html), `${path}: raw Markdown link was not mapped`);
@@ -57,6 +62,13 @@ for (const path of pagePaths) {
   const response = await app.fetch(new Request(`http://localhost${path}`));
   assert.equal(response.status, 200, `${path}: SSR route failed`);
 }
+
+const vercel = JSON.parse(
+  await readFile(fileURLToPath(new URL("../vercel.json", import.meta.url)), "utf8"),
+) as {
+  trailingSlash?: boolean;
+};
+assert.equal(vercel.trailingSlash, false, "Vercel must canonicalize trailing slashes off");
 const query = await app.fetch(new Request("http://localhost/api/search?query=safety"));
 assert.equal(query.status, 200);
 const results = (await query.json()) as { url: string }[];

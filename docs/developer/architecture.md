@@ -1,9 +1,10 @@
 ---
 title: Architecture
+seoTitle: "sweep architecture: engines, planning, and guarded apply"
 description: Share one cleanup contract across engines and UI consumers.
 ---
 
-Sweep separates discovery, planning, selection and apply. The UI selects
+sweep separates discovery, planning, selection and apply. The UI selects
 candidate IDs; the backend owns filesystem validation and removal.
 
 ```text

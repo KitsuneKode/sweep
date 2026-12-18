@@ -16,7 +16,7 @@ import {
   Workflow,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { InputCopy } from "@/components/ui/input-copy";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";
 import {
@@ -32,6 +32,7 @@ import {
   KEY_GROUPS,
   LANDING_SCAN_FIXTURE,
   PHASES,
+  type RebuildCost,
   RACE,
   STREAM_EVENTS,
   formatBinaryBytes,
@@ -186,53 +187,82 @@ const COST_ICONS = {
 } as const;
 
 function StorageCard() {
-  const total = LANDING_SCAN_FIXTURE.totalBytes;
+  const { totalBytes, candidateCount, segments, artifacts } = LANDING_SCAN_FIXTURE;
+  const groups = segments.filter((segment) => segment.bytes > 0);
+  const [selected, setSelected] = useState<RebuildCost | null>(null);
+  const [hovered, setHovered] = useState<RebuildCost | null>(null);
+  const active = hovered ?? selected;
+  const files = artifacts.filter((artifact) => artifact.cost === active);
   return (
     <figure className="sw-storage-card" data-ui>
       <figcaption>
-        <span className="sw-storage-kicker">Real scan fixture · 5 artifacts</span>
+        <span className="sw-storage-kicker">Sample scan · {candidateCount} artifacts</span>
         <span className="sw-storage-headline">
-          <strong>{formatBinaryBytes(total)}</strong>
+          <strong>{formatBinaryBytes(totalBytes)}</strong>
           <span>reclaimable output</span>
         </span>
         <span className="sw-storage-sub">
-          {LANDING_SCAN_FIXTURE.candidateCount} safe candidates, queued only after review
+          Select a segment to see the folders. Nothing is queued.
         </span>
       </figcaption>
       <div
         className="sw-storage-bar"
-        role="img"
-        aria-label={`${formatBinaryBytes(total)} split by rebuild cost`}
+        role="group"
+        aria-label="Sample folders by rebuild cost"
+        onPointerLeave={() => setHovered(null)}
+        onPointerCancel={() => setHovered(null)}
+        onKeyDown={(event) => {
+          setHovered(null);
+          if (event.key === "Escape") setSelected(null);
+        }}
       >
-        {LANDING_SCAN_FIXTURE.segments
-          .filter((segment) => segment.bytes > 0)
-          .map((segment) => (
-            <span
-              key={segment.cost}
-              data-cost={segment.cost}
-              style={{ flexBasis: `${(segment.bytes / total) * 100}%` }}
-            />
-          ))}
+        {groups.map(({ cost, label, bytes }) => (
+          <button
+            type="button"
+            key={cost}
+            data-cost={cost}
+            data-muted={active && active !== cost ? "" : undefined}
+            style={{ flexBasis: `${(bytes / totalBytes) * 100}%` }}
+            aria-label={`${label}, ${formatBinaryBytes(bytes)}`}
+            aria-pressed={selected === cost}
+            aria-controls="sample-folders"
+            onPointerEnter={(event) => {
+              if (event.pointerType === "mouse") setHovered(cost);
+            }}
+            onClick={() => {
+              setHovered(null);
+              setSelected(selected === cost ? null : cost);
+            }}
+          />
+        ))}
       </div>
       <ul className="sw-storage-legend">
-        {LANDING_SCAN_FIXTURE.segments
-          .filter((segment) => segment.bytes > 0)
-          .map((segment) => {
-            const Icon = COST_ICONS[segment.cost];
-            return (
-              <li key={segment.cost} data-cost={segment.cost}>
-                <Icon aria-hidden="true" />
-                <span>{segment.label}</span>
-                <strong>{formatBinaryBytes(segment.bytes)}</strong>
-              </li>
-            );
-          })}
+        {groups.map(({ cost, label, bytes }) => {
+          const Icon = COST_ICONS[cost];
+          return (
+            <li key={cost} data-cost={cost} data-active={active === cost || undefined}>
+              <Icon aria-hidden="true" />
+              <span>{label}</span>
+              <strong>{formatBinaryBytes(bytes)}</strong>
+            </li>
+          );
+        })}
       </ul>
-      <p className="sw-storage-insight">
-        <span aria-hidden="true" />
-        {formatBinaryBytes(LANDING_SCAN_FIXTURE.installAndBuildBytes)} of that{" "}
-        {formatBinaryBytes(total)} is in node_modules and target folders.
-      </p>
+      <div className="sw-storage-insight" id="sample-folders" role="status" aria-atomic="true">
+        {active ? (
+          files.map(({ path, bytes }) => (
+            <div key={path}>
+              <code>{path}</code>
+              <strong>{formatBinaryBytes(bytes)}</strong>
+            </div>
+          ))
+        ) : (
+          <p>
+            {formatBinaryBytes(LANDING_SCAN_FIXTURE.installAndBuildBytes)} of the total is in{" "}
+            <code>node_modules</code> and <code>target</code> folders.
+          </p>
+        )}
+      </div>
     </figure>
   );
 }
@@ -242,19 +272,31 @@ function TuiScreenshotSlot() {
     <section className="sw-shot-slot" aria-labelledby="shot-title">
       <div>
         <p className="sw-shot-kicker">Terminal UI</p>
-        <h2 id="shot-title">A screenshot slot for the C+ TUI redesign</h2>
+        <h2 id="shot-title">Review every artifact before anything moves</h2>
         <p>
-          The projects view, rebuild-cost bar, and guarded rows land here when the terminal redesign
-          ships. The space is reserved at a 16:10 ratio so the page does not move.
+          The full view streams scan results, separates safe output from guarded rows, and keeps the
+          queue empty until you choose what goes. The capture follows the site theme.
         </p>
       </div>
-      <div
-        className="sw-shot-frame"
-        role="img"
-        aria-label="Reserved screenshot space for the terminal UI redesign"
-      >
-        <span />
-        <p>C+ terminal UI screenshot</p>
+      <div className="sw-shot-frame">
+        <img
+          className="sw-shot-image sw-shot-image-dark"
+          src="/tui-full-dark.webp"
+          width="1200"
+          height="749"
+          alt="sweep terminal UI full view in dark mode, listing node_modules, target, cache artifacts, and dangerous custom output with nothing queued"
+          loading="lazy"
+          decoding="async"
+        />
+        <img
+          className="sw-shot-image sw-shot-image-light"
+          src="/tui-full-light.webp"
+          width="1200"
+          height="749"
+          alt="sweep terminal UI full view in light mode, listing node_modules, target, cache artifacts, and dangerous custom output with nothing queued"
+          loading="lazy"
+          decoding="async"
+        />
       </div>
     </section>
   );
@@ -523,7 +565,15 @@ function Refuses() {
                   </td>
                   <td>{scope}</td>
                   <td>
-                    <span className="sw-rules-result">{result}</span>
+                    <span className="sw-rules-result">
+                      {/* Words may wrap at phone width; a flag never splits at its hyphens. */}
+                      {result.split(" ").map((word, index) => (
+                        <Fragment key={word}>
+                          {index > 0 ? " " : null}
+                          <span className="sw-rules-word">{word}</span>
+                        </Fragment>
+                      ))}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -793,7 +843,7 @@ function Keys() {
 }
 
 /** "↑ ↓ or j k" → keycaps for keys, plain text for words like "or". */
-const KEY_TOKEN = /^(?:[↑↓/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Ctrl[-+].+)$/;
+const KEY_TOKEN = /^(?:[↑↓←→/]|[a-zA-Z]|F\d+|Space|Esc|Enter|Home|End|PageUp|PageDown|Ctrl\+.+)$/;
 function KeyCombo({ keys }: { keys: string }) {
   return (
     <span className="sw-combo">
@@ -835,7 +885,7 @@ function Automation() {
             </TabsList>
             {AUTOMATION.map((step) => (
               <TabPanel key={step.id} value={step.id} className="sw-auto-panel">
-                <pre>
+                <pre tabIndex={0} role="region" aria-label={`${step.label} command`}>
                   <code>
                     <span className="sw-prompt">$ </span>
                     {step.command}
@@ -897,7 +947,9 @@ function Start() {
           void copy();
         }}
       >
-        <h2 id="start-title">Point sweep at your projects and copy the first scan.</h2>
+        <h2 id="start-title" className="sr-only">
+          Point sweep at your projects and copy the first scan.
+        </h2>
         <p className="sw-start-line">
           Point sweep at{" "}
           <input
