@@ -46,10 +46,13 @@ can override it).
 
 Windows x64 standalone binaries are unsigned, so browser or Scoop downloads may
 show a Windows SmartScreen prompt. Scoop (`kitsunekode/scoop-bucket`) becomes
-available starting with `v0.5.4+`. Windows ARM64 is not currently a shipped
-target. Refer to the specific release assets rather than assuming an unsupported
-binary will work. Interactive physical-terminal qualification on macOS and
-Windows remains separate from headless CI checks.
+available starting with `v0.5.4+`. winget (`KitsuneKode.sweep`) will be listed
+once manifest moderation completes; until then use `install.ps1` or direct
+release downloads. Arch Linux users can install `sweep-cli-bin` from the AUR once
+the maintainer publishes it (see `packaging/aur/README.md`). Windows ARM64 is not
+currently a shipped target. Refer to the specific release assets rather than
+assuming an unsupported binary will work. Interactive physical-terminal
+qualification on macOS and Windows remains separate from headless CI checks.
 
 Choose the npm CLI plus its optional precompiled engine when you already have
 Node/Bun. Choose `sweep-TARGET` (or Homebrew / `install.sh` / `install.ps1` /

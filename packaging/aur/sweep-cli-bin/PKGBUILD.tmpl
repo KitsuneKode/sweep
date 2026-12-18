@@ -1,0 +1,29 @@
+# Maintainer: see packaging/aur/README.md
+#
+# Source of truth: packaging/aur/sweep-cli-bin in https://github.com/KitsuneKode/sweep
+# CI renders this template from release checksum sidecars and pushes to the AUR.
+
+pkgname=sweep-cli-bin
+pkgver={{VERSION}}
+pkgrel=1
+pkgdesc="Find build output across your projects (node_modules, target, .next) and remove only what you choose"
+arch=('x86_64' 'aarch64')
+url="https://sweep.kitsunekode.in"
+license=('MIT')
+provides=('sweep-cli')
+# Both install /usr/bin/sweep: the audio editor (sweep) and a minesweeper (sweep-bin).
+conflicts=('sweep-cli' 'sweep' 'sweep-bin')
+# A Bun-compiled executable carries its program after the ELF image; strip
+# would cut it off and leave a binary that only runs the Bun runtime.
+options=('!strip' '!debug')
+source=("LICENSE-${pkgver}::https://raw.githubusercontent.com/KitsuneKode/sweep/v${pkgver}/LICENSE")
+source_x86_64=("sweep-${pkgver}-x86_64::https://github.com/KitsuneKode/sweep/releases/download/v${pkgver}/sweep-linux-x64")
+source_aarch64=("sweep-${pkgver}-aarch64::https://github.com/KitsuneKode/sweep/releases/download/v${pkgver}/sweep-linux-arm64")
+sha256sums=('{{SHA256_LICENSE}}')
+sha256sums_x86_64=('{{SHA256_LINUX_X64}}')
+sha256sums_aarch64=('{{SHA256_LINUX_ARM64}}')
+
+package() {
+  install -Dm755 "sweep-${pkgver}-${CARCH}" "$pkgdir/usr/bin/sweep"
+  install -Dm644 "LICENSE-${pkgver}" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

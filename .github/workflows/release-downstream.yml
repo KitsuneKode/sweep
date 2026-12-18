@@ -5,15 +5,15 @@ name: Release Downstream
 #
 # Triggered automatically via `workflow_run` when `CLI Binaries` completes for
 # a `v*` tag (attaches verified standalone binaries to the GitHub Release and
-# updates Homebrew + Scoop), or manually dispatched on `main` for downstream
+# updates Homebrew, Scoop, AUR, and winget), or manually dispatched on `main` for downstream
 # retries against already-attached, independently verified release assets.
 #
 # Credential boundary:
 # - `qualify` runs with read-only permissions outside `release-downstream`.
 # - `attach` holds `contents: write` only on `workflow_run` after canonical
 #   `main` tag/npm/CI/Release qualification and strict 56-asset checksum checks.
-# - `update-homebrew` and `update-scoop` run inside the `main`-only
-#   `release-downstream` environment with minimal `contents: read` permissions.
+# - `update-homebrew`, `update-scoop`, `update-aur`, and `update-winget` run inside
+#   the `main`-only `release-downstream` environment with minimal permissions.
 
 run-name: Release Downstream (${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }} / ${{ github.event_name == 'workflow_dispatch' && inputs.downstream || 'all' }})
 
@@ -37,6 +37,8 @@ on:
           - all
           - homebrew
           - scoop
+          - aur
+          - winget
 
 concurrency:
   group: release-downstream
@@ -229,8 +231,14 @@ jobs:
                 -p 'sweep-linux-x64.gz' -p 'sweep-linux-x64.gz.sha256'
               )
             fi
-            if [ "$channel" = "all" ] || [ "$channel" = "scoop" ]; then
+            if [ "$channel" = "all" ] || [ "$channel" = "scoop" ] || [ "$channel" = "winget" ]; then
               patterns+=(-p 'sweep-win-x64.exe' -p 'sweep-win-x64.exe.sha256')
+            fi
+            if [ "$channel" = "all" ] || [ "$channel" = "aur" ]; then
+              patterns+=(
+                -p 'sweep-linux-x64' -p 'sweep-linux-x64.sha256'
+                -p 'sweep-linux-arm64' -p 'sweep-linux-arm64.sha256'
+              )
             fi
             gh release download "$TAG" --repo "${{ github.repository }}" "${patterns[@]}" -D "$verify_dir"
             (
@@ -532,3 +540,202 @@ jobs:
             git commit -m "sweep $version"
             git push origin HEAD
           fi
+
+  update-aur:
+    name: update AUR sweep-cli-bin
+    needs: [qualify, attach]
+    environment: release-downstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    if: |
+      always() &&
+      github.repository == 'KitsuneKode/sweep' &&
+      github.ref == 'refs/heads/main' &&
+      needs.qualify.result == 'success' &&
+      needs.qualify.outputs.qualified == 'true' &&
+      needs.qualify.outputs.prerelease != 'true' &&
+      (
+        (github.event_name == 'workflow_run' && needs.attach.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.attach.result == 'skipped' && (inputs.downstream == '' || inputs.downstream == 'all' || inputs.downstream == 'aur'))
+      )
+    steps:
+      - name: Check for AUR SSH key
+        id: aur
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          if [ -n "${AUR_KEY:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::AUR_SSH_KEY not set; skipping AUR package update"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.aur.outputs.present == 'true'
+        with:
+          ref: main
+          sparse-checkout: |
+            scripts/render-aur-winget-packaging.ts
+            apps/cli/scripts/render-packaging.ts
+            packaging/aur/sweep-cli-bin/PKGBUILD.tmpl
+          sparse-checkout-cone-mode: false
+          path: main-src
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.aur.outputs.present == 'true'
+        with:
+          bun-version: 1.4.2
+
+      - name: Download Linux checksums and LICENSE digest
+        if: steps.aur.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.qualify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-bin
+          gh release download "v$VERSION" \
+            --repo KitsuneKode/sweep \
+            -p 'sweep-linux-x64.sha256' \
+            -p 'sweep-linux-arm64.sha256' \
+            -D dist-bin
+          curl -fsSL "https://raw.githubusercontent.com/KitsuneKode/sweep/v${VERSION}/LICENSE" -o dist-bin/LICENSE
+          sha256sum dist-bin/LICENSE | tee dist-bin/LICENSE.sha256
+
+      - name: Render and push AUR PKGBUILD
+        if: steps.aur.outputs.present == 'true'
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_KEY }}
+          VERSION: ${{ needs.qualify.outputs.version }}
+          HOME: /tmp/aur-ci-home
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$AUR_KEY" > "$HOME/.ssh/aur"
+          chmod 600 "$HOME/.ssh/aur"
+          ssh-keyscan -t ed25519 aur.archlinux.org >> "$HOME/.ssh/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+
+          git clone ssh://aur@aur.archlinux.org/sweep-cli-bin.git aur-pkg
+          bun run main-src/scripts/render-aur-winget-packaging.ts aur \
+            --version "$version" \
+            --dist-dir dist-bin \
+            --license-sha256-file dist-bin/LICENSE.sha256 \
+            --template main-src/packaging/aur/sweep-cli-bin/PKGBUILD.tmpl \
+            --pkgbuild-out aur-pkg/PKGBUILD \
+            --srcinfo-out aur-pkg/.SRCINFO \
+            --reject-downgrade
+          cd aur-pkg
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package already at $version"
+          else
+            git commit -m "Update to $version"
+            git push origin HEAD:master
+          fi
+
+  update-winget:
+    name: update winget manifest
+    needs: [qualify, attach]
+    environment: release-downstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    if: |
+      always() &&
+      github.repository == 'KitsuneKode/sweep' &&
+      github.ref == 'refs/heads/main' &&
+      needs.qualify.result == 'success' &&
+      needs.qualify.outputs.qualified == 'true' &&
+      needs.qualify.outputs.prerelease != 'true' &&
+      (
+        (github.event_name == 'workflow_run' && needs.attach.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.attach.result == 'skipped' && (inputs.downstream == '' || inputs.downstream == 'all' || inputs.downstream == 'winget'))
+      )
+    steps:
+      - name: Check for winget token
+        id: winget
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+        run: |
+          if [ -n "${WINGET_TOKEN:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WINGET_GITHUB_TOKEN not set; skipping winget manifest update"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.winget.outputs.present == 'true'
+        with:
+          ref: main
+          sparse-checkout: |
+            scripts/render-aur-winget-packaging.ts
+            apps/cli/scripts/render-packaging.ts
+            packaging/winget
+          sparse-checkout-cone-mode: false
+          path: main-src
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.winget.outputs.present == 'true'
+        with:
+          bun-version: 1.4.2
+
+      - name: Download Windows checksum
+        if: steps.winget.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.qualify.outputs.version }}
+        run: |
+          mkdir -p dist-bin
+          gh release download "v$VERSION" \
+            --repo KitsuneKode/sweep \
+            -p 'sweep-win-x64.exe.sha256' \
+            -D dist-bin
+
+      - name: Render manifests and open draft winget PR
+        if: steps.winget.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          VERSION: ${{ needs.qualify.outputs.version }}
+          WINGET_FORK: KitsuneKode/winget-pkgs
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          gh auth setup-git --hostname github.com
+          gh repo clone "$WINGET_FORK" winget-pkgs -- --depth 1
+          cd winget-pkgs
+          branch="sweep-${version}"
+          git checkout -b "$branch"
+          manifest_dir="manifests/k/KitsuneKode/sweep/${version}"
+          mkdir -p "$manifest_dir"
+          bun run ../main-src/scripts/render-aur-winget-packaging.ts winget \
+            --version "$version" \
+            --dist-dir ../dist-bin \
+            --template-dir ../main-src/packaging/winget \
+            --out-dir "$manifest_dir" \
+            --reject-downgrade
+          git add "$manifest_dir"
+          if git diff --cached --quiet; then
+            echo "winget manifest already at $version"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add sweep ${version}"
+          git push -u origin "$branch"
+          gh pr create \
+            --repo microsoft/winget-pkgs \
+            --head "KitsuneKode:$branch" \
+            --base master \
+            --draft \
+            --title "KitsuneKode.sweep ${version}" \
+            --body "Automated manifest update from KitsuneKode/sweep release v${version}."

@@ -1,0 +1,11 @@
+PackageIdentifier: KitsuneKode.sweep
+PackageVersion: "{{VERSION}}"
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.9.0
+Installers:
+  - Architecture: x64
+    InstallerType: portable
+    InstallerUrl: https://github.com/KitsuneKode/sweep/releases/download/v{{VERSION}}/sweep-win-x64.exe
+    InstallerSha256: "{{SHA256_WIN_X64}}"
+{{ARM64_VERSION_INSTALLER_BLOCK}}

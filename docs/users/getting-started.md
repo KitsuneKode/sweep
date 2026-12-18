@@ -39,6 +39,22 @@ scoop bucket add kitsunekode https://github.com/KitsuneKode/scoop-bucket
 scoop install sweep
 ```
 
+Arch Linux ([AUR](https://aur.archlinux.org/packages/sweep-cli-bin) package
+`sweep-cli-bin`) and [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
+(`KitsuneKode.sweep`) will be available once the maintainer publishes the AUR
+package and Microsoft ingests the winget manifest. Until then, use `install.sh` on
+Linux or `install.ps1` / GitHub Releases on Windows.
+
+```sh
+# Available once published on the AUR:
+yay -S sweep-cli-bin
+```
+
+```powershell
+# Available once winget moderation completes:
+winget install KitsuneKode.sweep
+```
+
 The standalone installers verify SHA-256 checksums and test `--version` on the
 staged binary before replacing any existing install. You can also verify GitHub
 build provenance attestations on any downloaded release binary or `.gz` archive

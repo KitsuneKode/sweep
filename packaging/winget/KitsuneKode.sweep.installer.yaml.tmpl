@@ -1,0 +1,19 @@
+PackageIdentifier: KitsuneKode.sweep
+PackageVersion: "{{VERSION}}"
+InstallerType: portable
+Scope: user
+InstallModes:
+  - silent
+UpgradeBehavior: uninstallPrevious
+Commands:
+  - sweep
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/KitsuneKode/sweep/releases/download/v{{VERSION}}/sweep-win-x64.exe
+    InstallerSha256: "{{SHA256_WIN_X64}}"
+{{ARM64_INSTALLER_BLOCK}}
+ManifestType: installer
+ManifestVersion: 1.9.0
