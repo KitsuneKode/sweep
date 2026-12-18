@@ -1,5 +1,7 @@
 import type { CliOptions } from "@kitsunekode/sweep-protocol";
 import { GuardrailError, assertSizeLimit } from "@kitsunekode/sweep-core/guardrails";
+import { compileSelectedCandidateIds } from "@kitsunekode/sweep-core/planner";
+import { formatIdleWindowLabel } from "@kitsunekode/sweep-core/status";
 import { getSelectedBytes } from "@kitsunekode/sweep-core/plan";
 import {
   printCleanResult,
@@ -79,6 +81,15 @@ export async function handleClean(pathArg: string, opts: CliOptions): Promise<vo
     if (plan.selectedCandidateIds.length === 0) {
       if (opts.json) {
         writeJson(plan);
+      } else if (plan.selectionPolicy.mode === "none") {
+        console.log("Nothing selected. --select none leaves every item unselected.");
+      } else if (
+        opts.idle !== undefined &&
+        compileSelectedCandidateIds(plan.candidates, plan.selectionPolicy).length > 0
+      ) {
+        console.log(
+          `Nothing selected. No eligible project matched --idle (${formatIdleWindowLabel(opts.idle)}). Projects with unknown activity are skipped.`,
+        );
       } else {
         // Point at review, not at blanket flags: what the policy left out is
         // exactly what needs a human look (custom patterns, symlinks, names
@@ -91,7 +102,7 @@ export async function handleClean(pathArg: string, opts: CliOptions): Promise<vo
         ].filter(Boolean);
         console.log(
           unselected.length > 0
-            ? `Nothing selected: only ${unselected.join(", ")} found. Review them one by one with \`sweep ui\`.`
+            ? `Nothing selected. Found ${unselected.join(", ")}. Review them one by one with \`sweep ui\`.`
             : "Nothing to clean here.",
         );
       }
