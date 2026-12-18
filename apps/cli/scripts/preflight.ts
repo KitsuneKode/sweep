@@ -32,7 +32,12 @@ const CLI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(CLI_ROOT, "../..");
 const DIST = join(CLI_ROOT, "dist/sweep.js");
 const PKG_PATH = join(CLI_ROOT, "package.json");
-const ALLOWED_DIST_FILES = new Set(["sweep.js", "sweep-ui.js", "sweep-lib.js"]);
+const ALLOWED_DIST_FILES = new Set([
+  "sweep.js",
+  "sweep-ui.js",
+  "sweep-lib.js",
+  "config.schema.json",
+]);
 
 const NODE = process.env.npm_node_execpath ?? Bun.which("node") ?? "node";
 const RETRYABLE_RM_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
@@ -543,6 +548,16 @@ async function main(): Promise<void> {
         ],
         { timeoutMs: 15_000 },
       );
+    });
+
+    await check("packed dist/config.schema.json matches the generated protocol schema", () => {
+      // Editors fetch this file from the npm CDN via a .sweeprc `$schema` link.
+      const packed = readFileSync(requirePackedFile("dist/config.schema.json"), "utf8");
+      const source = readFileSync(
+        join(REPO_ROOT, "packages/protocol/schemas/config.schema.json"),
+        "utf8",
+      );
+      assert(packed === source, "dist/config.schema.json is stale. Run: bun run build");
     });
 
     await check("files array includes dist, README.md, and LICENSE", () => {

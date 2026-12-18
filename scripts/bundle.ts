@@ -4,7 +4,7 @@
  * @see https://bun.com/docs/bundler
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractNamedImportsFromPackage } from "../apps/cli/scripts/bundle-contract.js";
@@ -14,6 +14,9 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 export const CLI_PACKAGE_DIR = join(REPO_ROOT, "apps/cli");
 export const DIST_DIR = join(CLI_PACKAGE_DIR, "dist");
+/** Generated in protocol; shipped as `dist/config.schema.json` for editor `$schema` links. */
+export const CONFIG_SCHEMA_SOURCE = join(REPO_ROOT, "packages/protocol/schemas/config.schema.json");
+export const CONFIG_SCHEMA_DIST = join(DIST_DIR, "config.schema.json");
 
 const MINIFY = {
   syntax: true,
@@ -184,12 +187,20 @@ export async function buildLibBundle(): Promise<Bun.BuildOutput> {
   });
 }
 
+/** Copy the generated `.sweeprc` JSON Schema next to the bundles. */
+export function copyConfigSchema(): void {
+  ensureDistDir();
+  copyFileSync(CONFIG_SCHEMA_SOURCE, CONFIG_SCHEMA_DIST);
+  console.log(`  schema: ${CONFIG_SCHEMA_DIST}`);
+}
+
 export async function buildAllBundles(): Promise<void> {
   console.log("bundling sweep publish artifacts\n");
   await buildUiBundle();
   await buildCliBundle();
   await buildLibBundle();
-  console.log("\ndone: apps/cli/dist/sweep.js + sweep-ui.js + sweep-lib.js");
+  copyConfigSchema();
+  console.log("\ndone: apps/cli/dist/sweep.js + sweep-ui.js + sweep-lib.js + config.schema.json");
 }
 
 if (import.meta.main) {

@@ -16,7 +16,14 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve } from "node:path";
-import type { SweepConfig } from "@kitsunekode/sweep-protocol";
+import {
+  CONFIG_FIELDS,
+  CONFIG_SCHEMA_KEY,
+  MAX_CONFIG_LIST_ENTRIES,
+  type ConfigFieldName,
+  type ConfigFieldSpec,
+  type SweepConfig,
+} from "@kitsunekode/sweep-protocol";
 import { globMatch } from "./glob-match.js";
 import { assertSafePattern } from "./guardrails.js";
 
@@ -62,15 +69,22 @@ export interface InitSweeprc {
   maxSizeGB: number | null;
 }
 
-const CONFIG_FIELD_TYPES = {
-  patterns: "string[]",
-  disabledPatterns: "string[]",
-  ignore: "string[]",
-  maxSizeGB: "number",
-  depth: "number",
-} as const;
+/**
+ * Which keys a config file may hold and what JSON type each must be. The
+ * table lives in protocol so `config.schema.json` is generated from the same
+ * source; `$schema` is the one extra key, accepted so editors can validate.
+ */
+function isKnownConfigKey(key: string): boolean {
+  return key === CONFIG_SCHEMA_KEY || Object.hasOwn(CONFIG_FIELDS, key);
+}
 
-type ConfigField = keyof typeof CONFIG_FIELD_TYPES;
+/** `$schema` is for editors; sweep only checks that it is a string. */
+function schemaKeyError(obj: Record<string, unknown>): string | null {
+  if (!Object.hasOwn(obj, CONFIG_SCHEMA_KEY)) return null;
+  return typeof obj[CONFIG_SCHEMA_KEY] === "string"
+    ? null
+    : `"${CONFIG_SCHEMA_KEY}" must be a string`;
+}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -266,11 +280,15 @@ function readJsonConfig(filePath: string, requireOwned = false): Partial<SweepCo
       throw new ConfigParseError(`Config at ${filePath} must be a JSON object`);
     }
     for (const key of Object.keys(parsed)) {
-      if (!Object.hasOwn(CONFIG_FIELD_TYPES, key)) {
+      if (!isKnownConfigKey(key)) {
         throw new ConfigParseError(`Config at ${filePath} has unknown field "${key}"`);
       }
     }
-    return parsed as Partial<SweepConfig>;
+    const schemaError = schemaKeyError(parsed as Record<string, unknown>);
+    if (schemaError) throw new ConfigParseError(`Config at ${filePath}: ${schemaError}`);
+    // `$schema` never reaches the merge: the returned layer holds config fields only.
+    const { [CONFIG_SCHEMA_KEY]: _schema, ...fields } = parsed as Record<string, unknown>;
+    return fields as Partial<SweepConfig>;
   } catch (err) {
     if (err instanceof ConfigParseError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
@@ -356,24 +374,22 @@ export function validateProjectConfigFile(
 
   const obj = raw as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (!(key in CONFIG_FIELD_TYPES)) {
+    if (!isKnownConfigKey(key)) {
       return { ok: false, path: configPath, detail: `unknown field "${key}"` };
     }
   }
+  const schemaError = schemaKeyError(obj);
+  if (schemaError) return { ok: false, path: configPath, detail: schemaError };
 
-  for (const [field, expectedType] of Object.entries(CONFIG_FIELD_TYPES) as Array<
-    [ConfigField, (typeof CONFIG_FIELD_TYPES)[ConfigField]]
+  for (const [field, spec] of Object.entries(CONFIG_FIELDS) as Array<
+    [ConfigFieldName, ConfigFieldSpec]
   >) {
     const value = obj[field];
     if (value === undefined) continue;
-    if (expectedType === "string[]" && !isStringArray(value)) {
+    if (spec.kind === "string[]" && !isStringArray(value)) {
       return { ok: false, path: configPath, detail: `"${field}" must be a string array` };
     }
-    if (
-      expectedType === "number" &&
-      typeof value !== "number" &&
-      !(field === "maxSizeGB" && value === null)
-    ) {
+    if (spec.kind === "number" && typeof value !== "number" && !(spec.nullable && value === null)) {
       return { ok: false, path: configPath, detail: `"${field}" must be a number` };
     }
   }
@@ -608,10 +624,15 @@ export function projectSweeprcRevision(configPath: string): string | null {
  * - checks content revisions before updating; this detects stale reviews,
  *   but does not lock out unrelated editors racing the final rename,
  * - read-modify-write on overwrite: the pane only owns `patterns` and
- *   `disabledPatterns`, so an existing file's `ignore`, `maxSizeGB`, `depth`,
- *   or unrecognized fields are preserved verbatim instead of silently
- *   reverting to defaults. An unparseable existing file refuses to be
- *   clobbered - nothing silently resets a guardrail.
+ *   `disabledPatterns`, so an existing file's other keys (`ignore`,
+ *   `maxSizeGB`, `depth`, `$schema`) are preserved verbatim instead of
+ *   silently reverting to defaults. The parser rejects any other key, so a
+ *   file holding one fails on the next load exactly as it did before the
+ *   save. An unparseable existing file refuses to be clobbered - nothing
+ *   silently resets a guardrail.
+ * - a new file inherits the nearest ancestor project's config fields but
+ *   not its `$schema`: a relative schema path is only right where it was
+ *   written, so the new file gets none.
  */
 export function writeProjectSweeprc(
   configPath: string,
@@ -890,7 +911,7 @@ export function loadConfig(
 
   // A hostile or hand-mangled config could carry thousands of patterns; each
   // compiles to a regex tested against every walked entry.
-  const MAX_MERGED_PATTERNS = 512;
+  const MAX_MERGED_PATTERNS = MAX_CONFIG_LIST_ENTRIES;
   for (const [field, list] of [
     ["patterns", patterns],
     ["ignore", ignore],

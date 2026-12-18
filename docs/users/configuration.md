@@ -27,6 +27,33 @@ Or write one by hand:
 `dist` is opt-in and remains dangerous because the name can contain authored work.
 Do not add broad patterns such as `*` unless you understand every possible match.
 
+## Editor validation
+
+Add a `$schema` key to get completion and inline errors in editors that read
+JSON Schema (VS Code, Cursor, Zed, JetBrains):
+
+```json
+{
+  "$schema": "https://unpkg.com/@kitsunekode/sweep/dist/config.schema.json",
+  "patterns": ["dist"]
+}
+```
+
+The schema ships in the npm package as `dist/config.schema.json`, so a project
+that installs sweep locally can point at
+`./node_modules/@kitsunekode/sweep/dist/config.schema.json` instead and stay
+offline. To pin a release, put the version in the URL:
+`https://unpkg.com/@kitsunekode/sweep@<version>/dist/config.schema.json`.
+`sweep schema` prints the same schema under `schemas.config`.
+
+Sweep accepts `$schema` in `.sweeprc` and the global `config.json` and ignores
+its value; it must be a string. Every other unknown key is still an error. When
+the terminal UI saves patterns into an existing `.sweeprc`, `$schema` is kept as
+written. A new nested `.sweeprc` copies the parent project's settings but not
+its `$schema`, because a relative schema path only works next to the file that
+holds it. The schema checks field names and types; `sweep doctor .` also checks
+pattern safety and the merged list limits.
+
 | Field              | Behavior                                                           |
 | ------------------ | ------------------------------------------------------------------ |
 | `patterns`         | Adds names or name globs to built-in defaults                      |

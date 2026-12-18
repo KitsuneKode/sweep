@@ -8,6 +8,7 @@
   },
   "scripts": {
     "transit": "exit 0",
+    "schema:config": "bun run ./scripts/generate-config-schema.ts",
     "test": "bun test src",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint -c ../../.oxlintrc.json src",

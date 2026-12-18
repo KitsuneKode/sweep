@@ -24,9 +24,18 @@ beforeAll(() => {
 });
 
 describe("published CLI bundle", () => {
-  test("dist contains only the three public bundles", () => {
+  test("dist contains only the three public bundles and the config schema", () => {
     const files = readdirSync(DIST).sort();
-    expect(files).toEqual(["sweep-lib.js", "sweep-ui.js", "sweep.js"]);
+    expect(files).toEqual(["config.schema.json", "sweep-lib.js", "sweep-ui.js", "sweep.js"]);
+  });
+
+  test("dist/config.schema.json is the generated protocol schema, byte for byte", () => {
+    const shipped = readFileSync(join(DIST, "config.schema.json"), "utf8");
+    const source = readFileSync(
+      join(REPO_ROOT, "packages/protocol/schemas/config.schema.json"),
+      "utf8",
+    );
+    expect(shipped).toBe(source);
   });
 
   test("cli and lib bundles do not import @opentui at startup", () => {

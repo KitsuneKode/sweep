@@ -37,10 +37,20 @@ Array merge behavior:
 | `maxSizeGB`        | Optional deletion ceiling in GiB; null means no byte cap        | `null`               |
 | `depth`            | Max scan depth (-1 = unlimited)                                 | `-1`                 |
 
+`$schema` is also accepted (string only, value ignored) so editors can load
+the generated JSON Schema. The field table lives in
+`packages/protocol/src/config-schema.ts` (`CONFIG_FIELDS`); the parser and
+`packages/protocol/schemas/config.schema.json` both derive from it. After
+changing a field run `bun run --cwd packages/protocol schema:config`; the
+protocol and core drift tests fail until the committed schema matches. The
+build copies it to `apps/cli/dist/config.schema.json` for publication. User
+docs: [docs/users/configuration.md](../docs/users/configuration.md#editor-validation).
+
 Example `.sweeprc`:
 
 ```json
 {
+  "$schema": "https://unpkg.com/@kitsunekode/sweep/dist/config.schema.json",
   "patterns": ["dist"],
   "disabledPatterns": [".turbo"],
   "ignore": ["packages/vendor-patched"],

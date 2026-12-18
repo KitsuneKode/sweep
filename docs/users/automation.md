@@ -131,8 +131,8 @@ its `journals` subdirectory when present) with the same POSIX trust rule apply
 enforces. A missing directory reports `"ok"` because apply creates it with mode
 `0700`.
 
-`sweep schema` exports protocol version 1 and the plan, event, report and shared
-JSON Schemas. Register the shared schema by its `$id` before resolving the other
+`sweep schema` exports protocol version 1 and the plan, event, report, shared and
+config JSON Schemas. Register the shared schema by its `$id` before resolving the other
 schemas' references. These are the schemas embedded in the installed CLI, so an
 integration can validate against the version it is actually running.
 
