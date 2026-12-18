@@ -5,6 +5,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -369,6 +370,78 @@ describe("CLI sweep widget", () => {
     } finally {
       chmodSync(cacheDir, 0o700);
     }
+  });
+
+  test("concurrent widget refreshes of different roots all land in the cache", async () => {
+    const roots = ["one", "two", "three", "four"].map((name) => {
+      const root = dir(`concurrent-${name}`);
+      seedProjectsTree(root);
+      return realpathSync(root);
+    });
+    const env = {
+      ...process.env,
+      SWEEP_CONFIG_DIR: dir("test-config"),
+      XDG_CONFIG_HOME: dir("test-xdg-config"),
+      XDG_CACHE_HOME: dir("test-xdg-cache"),
+      SWEEP_CACHE_DIR: dir("test-cache"),
+      XDG_STATE_HOME: dir("test-xdg-state"),
+    };
+    // Real separate `sweep widget` processes, started together.
+    const procs = roots.map((root) =>
+      Bun.spawn({
+        cmd: ["bun", SWEEP, "widget", root, "--refresh", "--json", "--engine", "js"],
+        cwd: REPO_ROOT,
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      }),
+    );
+    try {
+      const codes = await Promise.all(procs.map((proc) => proc.exited));
+      expect(codes).toEqual([0, 0, 0, 0]);
+    } finally {
+      for (const proc of procs) if (proc.exitCode === null) proc.kill("SIGKILL");
+    }
+    const cache = JSON.parse(readFileSync(dir("test-cache", "widget-v1.json"), "utf8")) as {
+      entries: Record<string, WidgetSnapshot>;
+    };
+    expect(Object.keys(cache.entries).sort()).toEqual([...roots].sort());
+    expect(existsSync(dir("test-cache", "widget-v1.json.lock"))).toBe(false);
+  }, 60_000);
+
+  test("a cache lock held by another widget never blocks past --timeout", () => {
+    const workspace = dir("locked-cache-workspace");
+    seedProjectsTree(workspace);
+    const cacheDir = dir("test-cache");
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    // A live holder: fresh, so it is never broken as stale.
+    writeFileSync(join(cacheDir, "widget-v1.json.lock"), '{"pid":1,"token":"other"}', {
+      mode: 0o600,
+    });
+
+    const started = performance.now();
+    const refresh = runCli([
+      "widget",
+      workspace,
+      "--refresh",
+      "--json",
+      "--engine",
+      "js",
+      "--timeout",
+      "10s",
+    ]);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(refresh.exitCode).toBe(4);
+    const snap = JSON.parse(refresh.stdout) as WidgetSnapshot;
+    expect(validateSnapshot(snap)).toBe(true);
+    expect(snap.error?.message).toContain("could not save the widget cache");
+
+    // Without --refresh the live snapshot is still served; only the cache write is skipped.
+    const live = runCli(["widget", workspace, "--json", "--engine", "js"]);
+    expect(live.exitCode).toBe(0);
+    expect((JSON.parse(live.stdout) as WidgetSnapshot).source).toBe("live");
+    expect(existsSync(join(cacheDir, "widget-v1.json"))).toBe(false);
+    expect(readFileSync(join(cacheDir, "widget-v1.json.lock"), "utf8")).toContain("other");
   });
 
   test("receipt with unknown extra fields yields a schema-valid snapshot and still refreshes L4 cache", () => {

@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   boundedTerminalText,
   createWidgetScanCancellation,
+  widgetCacheLockWaitMs,
   widgetDeadlineExceeded,
 } from "./widget.js";
+import { WIDGET_CACHE_LOCK_WAIT_MS } from "@kitsunekode/sweep-core/widget";
 
 describe("widget output bounds and deadline handling", () => {
   test("bounds currentDir after terminal escaping while keeping ordinary paths intact", () => {
@@ -20,6 +22,13 @@ describe("widget output bounds and deadline handling", () => {
     expect(widgetDeadlineExceeded(100, 45_000, false, 100 + 44_999)).toBe(false);
     expect(widgetDeadlineExceeded(100, 45_000, false, 100 + 45_000)).toBe(true);
     expect(widgetDeadlineExceeded(100, 45_000, true, 100)).toBe(true);
+  });
+
+  test("the cache lock wait never runs past --timeout", () => {
+    expect(widgetCacheLockWaitMs(100, 45_000, 100)).toBe(WIDGET_CACHE_LOCK_WAIT_MS);
+    expect(widgetCacheLockWaitMs(100, 45_000, 100 + 44_800)).toBe(200);
+    expect(widgetCacheLockWaitMs(100, 45_000, 100 + 45_000)).toBe(0);
+    expect(widgetCacheLockWaitMs(100, 45_000, 100 + 50_000)).toBe(0);
   });
 });
 

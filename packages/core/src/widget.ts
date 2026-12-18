@@ -60,6 +60,16 @@ const TOP_PROJECTS = 10;
 const WIDGET_CACHE_FILE = "widget-v1.json";
 const WIDGET_RECEIPT_FILE = "last-receipt.json";
 
+/**
+ * A cache write holds the lock for a few milliseconds. A lock file older than
+ * this was left by a writer that died mid-update and may be broken.
+ */
+export const WIDGET_CACHE_LOCK_STALE_MS = 10_000;
+/** Default bound on waiting for another writer; callers cap it by their deadline. */
+export const WIDGET_CACHE_LOCK_WAIT_MS = 500;
+const WIDGET_CACHE_LOCK_POLL_MS = 5;
+const MAX_LOCK_FILE_BYTES = 1024;
+
 let widgetAjv: Ajv2020 | undefined;
 let validateWidgetSnapshotFn: ValidateFunction | undefined;
 let validateWidgetEventFn: ValidateFunction | undefined;
@@ -656,6 +666,11 @@ export function widgetCachePath(): string {
   return join(widgetCacheDir(), WIDGET_CACHE_FILE);
 }
 
+/** Lock file that serializes cache read-merge-write across processes. */
+export function widgetCacheLockPath(cachePath: string = widgetCachePath()): string {
+  return `${cachePath}.lock`;
+}
+
 export function widgetStateDir(): string {
   if (process.env.XDG_STATE_HOME) return join(process.env.XDG_STATE_HOME, "sweep");
   if (process.env.SWEEP_CONFIG_DIR) return join(process.env.SWEEP_CONFIG_DIR, "state");
@@ -771,13 +786,99 @@ function ensurePrivateDir(dir: string): boolean {
   }
 }
 
+const lockSleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+/** Block this thread for `ms` without spinning; the widget has nothing else to do. */
+function sleepSync(ms: number): void {
+  if (ms > 0) Atomics.wait(lockSleepCell, 0, 0, ms);
+}
+
+/** Create the lock exclusively. Throws for anything but "someone holds it". */
+function tryCreateCacheLock(lockPath: string, token: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(
+      lockPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+  try {
+    writeSync(fd, JSON.stringify({ pid: process.pid, token }));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
+/**
+ * Remove a lock whose holder must be gone (not touched for
+ * `WIDGET_CACHE_LOCK_STALE_MS`). The second lstat must match the first
+ * exactly, mtime included, so a fresh lock created in between - even one
+ * that reused the inode - is never removed. Symlinks and other non-files
+ * are left alone, so the caller times out instead of writing.
+ */
+function breakStaleCacheLock(lockPath: string): boolean {
+  try {
+    const first = lstatSync(lockPath, { bigint: true });
+    if (!first.isFile()) return false;
+    if (Date.now() - Number(first.mtimeMs) < WIDGET_CACHE_LOCK_STALE_MS) return false;
+    const again = lstatSync(lockPath, { bigint: true });
+    if (again.dev !== first.dev || again.ino !== first.ino || again.mtimeNs !== first.mtimeNs)
+      return false;
+    unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Wait at most `waitMs` for the lock. Returns its token, or null on timeout or error. */
+function acquireCacheLock(lockPath: string, waitMs: number): string | null {
+  const token = randomUUID();
+  const deadline = performance.now() + Math.max(0, waitMs);
+  while (true) {
+    try {
+      if (tryCreateCacheLock(lockPath, token)) return token;
+    } catch {
+      return null;
+    }
+    if (breakStaleCacheLock(lockPath)) continue;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return null;
+    // Jitter keeps two waiting writers from retrying in lockstep.
+    sleepSync(Math.min(remaining, WIDGET_CACHE_LOCK_POLL_MS + Math.random() * 5));
+  }
+}
+
+/** Remove the lock only while it is still ours. */
+function releaseCacheLock(lockPath: string, token: string): void {
+  try {
+    const held = readTrustedSmallFile(lockPath, MAX_LOCK_FILE_BYTES);
+    if (held === null || !held.includes(token)) return;
+    unlinkSync(lockPath);
+  } catch {
+    // Already gone, or broken as stale by another writer.
+  }
+}
+
 /**
  * Atomically persist a WidgetSnapshot into the bounded L4 cache envelope
  * (`0600`, temp file + fsync + rename, max 8 entries, `< 64 KiB` total).
+ *
+ * Concurrent `sweep widget` processes serialize on `widget-v1.json.lock`:
+ * the envelope is re-read under the lock and this root merged into it, so a
+ * writer never drops another writer's root. Waiting is bounded by
+ * `lockWaitMs`; on timeout nothing is written and this returns false, the
+ * same "not persisted" result as any other cache write failure. For the same
+ * root, a newer snapshot already in the cache is kept.
  */
 export function writeWidgetCacheEntry(
   snapshot: WidgetSnapshot,
-  options: { cachePath?: string } = {},
+  options: { cachePath?: string; lockWaitMs?: number } = {},
 ): boolean {
   if (snapshot.error !== null || snapshot.projectsSummary === null) return false;
 
@@ -794,6 +895,23 @@ export function writeWidgetCacheEntry(
   const dir = dirname(cachePath);
   if (!ensurePrivateDir(dir)) return false;
 
+  const lockPath = widgetCacheLockPath(cachePath);
+  const token = acquireCacheLock(lockPath, options.lockWaitMs ?? WIDGET_CACHE_LOCK_WAIT_MS);
+  if (token === null) return false;
+  try {
+    return mergeWidgetCacheEntryLocked(cachePath, dir, snapshot.targetDir, storedEntry);
+  } finally {
+    releaseCacheLock(lockPath, token);
+  }
+}
+
+/** Read-merge-write of the envelope. Caller holds the cache lock. */
+function mergeWidgetCacheEntryLocked(
+  cachePath: string,
+  dir: string,
+  targetDir: string,
+  storedEntry: WidgetSnapshot,
+): boolean {
   // Refuse to write over a symlink at the destination cache path.
   try {
     const destStat = lstatSync(cachePath);
@@ -803,15 +921,23 @@ export function writeWidgetCacheEntry(
   }
 
   const envelope = readWidgetCacheEnvelope(cachePath);
+  // Another process may have refreshed this root while we were scanning.
+  // Keep its snapshot when it is newer than ours (and not from the future).
+  const existing = envelope.entries[targetDir];
+  if (existing) {
+    const existingMs = Date.parse(existing.generatedAt);
+    const ourMs = Date.parse(storedEntry.generatedAt);
+    if (existingMs > ourMs && existingMs <= Date.now()) return true;
+  }
   const nextEntries: Record<string, WidgetSnapshot> = {
     ...envelope.entries,
-    [snapshot.targetDir]: storedEntry,
+    [targetDir]: storedEntry,
   };
 
   // Sort keys newest-first so we can bound both entry count (<= 8) and bytes (< 64 KiB).
   const orderedKeys = Object.keys(nextEntries).sort((a, b) => {
-    if (a === snapshot.targetDir) return -1;
-    if (b === snapshot.targetDir) return 1;
+    if (a === targetDir) return -1;
+    if (b === targetDir) return 1;
     const ta = Date.parse(nextEntries[a]!.generatedAt) || 0;
     const tb = Date.parse(nextEntries[b]!.generatedAt) || 0;
     return tb - ta;
