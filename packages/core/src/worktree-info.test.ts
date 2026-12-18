@@ -198,6 +198,12 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const index = new WorktreeIndex();
     expect(await index.forProject(done)).toEqual({ of: repo, branch: "done", state: "merged" });
     expect(await index.forProject(open)).toEqual({ of: repo, branch: "open" });
+
+    // A cached local base must still be checked out in the main worktree.
+    const cached = new WorktreeIndex();
+    await cached.forProject(open);
+    git(repo, "switch", "-q", "-c", "different-default", "HEAD~1");
+    expect(await cached.forProject(done)).toEqual({ of: repo, branch: "done" });
   });
 
   test("upstream_gone is evaluated before merge classification for both unmerged and merged branches", async () => {
@@ -1442,6 +1448,104 @@ describe.skipIf(!hasGit)("worktree info", () => {
       expect(winCommands).toContain("cat-file");
     },
   );
+
+  test("untracked files appearing during attribute checks prevent a merged label", async () => {
+    const wt = join(root, "wt-racing-untracked");
+    git(repo, "worktree", "add", "-q", "-b", "racing-untracked", wt);
+    commit(wt, "feature.txt");
+    settleWorktree(wt);
+    git(repo, "merge", "-q", "--ff-only", "racing-untracked");
+    let created = false;
+    const index = new WorktreeIndex(async (gitDir, args, opts) => {
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      if (args.includes("check-attr")) {
+        // Yield to any concurrent ls-files before completing the attribute read.
+        await Promise.resolve();
+        writeFileSync(join(wt, "new-work.txt"), "unsaved");
+        created = true;
+      }
+      return res.status === 0 ? res.stdout : undefined;
+    });
+    expect(await index.forProject(wt)).toEqual({ of: repo, branch: "racing-untracked" });
+    expect(created).toBe(true);
+  });
+
+  test("origin/HEAD symref from for-each-ref avoids extra symbolic-ref spawn, and missing remote/config fails closed", async () => {
+    const remote = join(root, "symref-remote.git");
+    git(root, "init", "-q", "--bare", remote);
+    configureTestRepo(remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
+
+    const wt = join(root, "wt-origin-symref");
+    git(repo, "worktree", "add", "-q", "-b", "wt-origin-symref", wt);
+    commit(wt, "feature.txt", "ok\n");
+    settleWorktree(wt);
+    git(repo, "merge", "-q", "--ff-only", "wt-origin-symref");
+    git(repo, "push", "-q", "origin", "main");
+
+    // 1. Default real for-each-ref includes %(symref), skipping symbolic-ref.
+    const invoked: string[] = [];
+    const spyRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      const cmd = args.find((a) => !a.startsWith("-") && a !== wt);
+      if (cmd) invoked.push(cmd);
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(spyRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+      state: "merged",
+    });
+    expect(invoked).not.toContain("symbolic-ref");
+
+    // The old target still exists at the same commit. Only the symref changes.
+    git(repo, "update-ref", "refs/remotes/origin/other", "HEAD~1");
+    let retargeted = false;
+    const movingBase = new WorktreeIndex((gitDir, args, opts) => {
+      const out = spyRunner(gitDir, args, opts);
+      if (args.includes("check-attr")) {
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other");
+        retargeted = true;
+      }
+      return out;
+    });
+    expect(await movingBase.forProject(wt)).toEqual({ of: repo, branch: "wt-origin-symref" });
+    expect(retargeted).toBe(true);
+    git(repo, "remote", "set-head", "origin", "main");
+
+    // 2. If config fails while remote succeeds, readBranches fails closed (unknown state).
+    const failConfigRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      if (args[0] === "config") return undefined;
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(failConfigRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+    });
+  });
 });
 
 test.skipIf(process.platform === "win32")(
