@@ -358,68 +358,60 @@ function assertNativePackagesRegistered(names: readonly string[]): void {
 }
 
 /**
- * Confirm all required native engine packages are queryable at the exact
- * release version on npm before promoting `@kitsunekode/sweep`.
+ * npm acknowledged every 0.5.4 upload before its read replicas could see it.
+ * Retry missing records only. Registry errors and identity mismatches throw
+ * immediately, and a slow replica never causes a second upload.
  */
-async function waitForNativePackagesPublished(
-  names: readonly string[],
-  version: string,
-  timeoutMs = 60_000,
+export async function waitForNpmVisibility(
+  probe: () => string | null,
+  now = Date.now,
+  pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let missing = [...names];
+  const deadline = now() + 10 * 60_000;
+  let delay = 5_000;
   while (true) {
-    const stillMissing: string[] = [];
-    for (const name of missing) {
-      if (!alreadyPublished(name, version)) {
-        stillMissing.push(name);
-      }
-    }
-    if (stillMissing.length === 0) {
-      return;
-    }
-    missing = stillMissing;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Refusing to publish @kitsunekode/sweep@${version}: native engine package(s) not available at ${version}: ${missing.join(", ")}`,
-      );
-    }
-    console.log(`waiting for npm registry propagation at ${version}: ${missing.join(", ")}...`);
-    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 5_000));
+    const missing = probe();
+    if (missing === null) return;
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new Error(missing);
+    console.log("Waiting for npm registry propagation...");
+    await pause(Math.min(delay, remaining));
+    delay = Math.min(delay * 2, 30_000);
   }
 }
 
-/**
- * Confirm `@kitsunekode/sweep@version` is queryable on npm with the expected
- * `gitHead` after a fresh publish before tagging.
- */
+async function waitForNativePackagesPublished(
+  names: readonly string[],
+  version: string,
+): Promise<void> {
+  let missing = [...names];
+  await waitForNpmVisibility(() => {
+    missing = missing.filter((name) => !alreadyPublished(name, version));
+    return missing.length === 0
+      ? null
+      : `Refusing to publish @kitsunekode/sweep@${version}: native engine package(s) not available at ${version}: ${missing.join(", ")}`;
+  });
+}
+
 async function waitForCliPublishedWithGitHead(
   version: string,
   expectedGitHead: string,
-  timeoutMs = 60_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (true) {
+  await waitForNpmVisibility(() => {
     const record = readNpmPackageRecord(CLI_NAME, version);
     if (record.status === "error") {
       throw new Error(`Failed to verify ${CLI_NAME}@${version} on npm: ${record.error}`);
     }
-    if (record.status === "found") {
-      if (record.gitHead !== expectedGitHead) {
-        throw new Error(
-          `Published ${CLI_NAME}@${version} on npm reports gitHead ${JSON.stringify(record.gitHead)}, expected ${expectedGitHead}`,
-        );
-      }
-      return;
+    if (record.status === "not_found") {
+      return `Timed out waiting for ${CLI_NAME}@${version} (${expectedGitHead}) to appear on npm`;
     }
-    if (Date.now() >= deadline) {
+    if (record.gitHead !== expectedGitHead) {
       throw new Error(
-        `Timed out waiting for ${CLI_NAME}@${version} (${expectedGitHead}) to appear on npm`,
+        `Published ${CLI_NAME}@${version} on npm reports gitHead ${JSON.stringify(record.gitHead)}, expected ${expectedGitHead}`,
       );
     }
-    console.log(`waiting for npm registry propagation of ${CLI_NAME}@${version}...`);
-    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 5_000));
-  }
+    return null;
+  });
 }
 
 function cliVersion(): string {
