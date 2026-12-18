@@ -123,9 +123,14 @@ with tempfile.TemporaryDirectory(prefix="sweep-engine-binding-", dir=REPO / "tar
             os.write(master, b"x")
             wait_until(lambda: "Permanently delete" in text())
             os.write(master, b"y")
-            # A refused apply still commits its journal, with every entry unattempted.
-            wait_until(lambda: (records := journal_records()) != [] and records[-1]["type"] == "complete")
+            # A refused apply still commits its journal (receipt, then commit,
+            # then lock release), with every entry unattempted.
+            from journal_trust import committed, recover_committed
+            wait_until(lambda: committed(journal_records(), root / "config"))
             records = journal_records()
+            recovered = recover_committed(bun, next((root / "config/journals").glob("*.jsonl")), env)
+            if any(c["status"] != "unattempted" for c in recovered["candidates"]):
+                raise RuntimeError(f"recover disagrees with the refused journal: {recovered}")
             outcomes = [r for r in records if r["type"] == "outcome"]
             if not outcomes or any(r["status"] != "unattempted" for r in outcomes):
                 raise RuntimeError(f"apply was not refused before it started: {outcomes}")

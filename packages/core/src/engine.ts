@@ -255,9 +255,16 @@ export async function applyPlan(
       )
       .map((candidate) => candidate.id),
   );
+  // Recursive removals that failed part-way. A nested selection deduped under
+  // one may already be gone, so it is never "unattempted" (Rust parity).
+  const failedDirs = new Map<string, string>();
   for (const failure of cleanResult.failedPaths) {
-    const candidate = firstByPath.get(frozenKey(failure.path));
-    if (candidate) failedIds.add(candidate.id);
+    const key = frozenKey(failure.path);
+    const candidate = firstByPath.get(key);
+    if (!candidate) continue;
+    failedIds.add(candidate.id);
+    if (candidate.entryType === "directory" && !candidate.isSymlink)
+      failedDirs.set(key, candidate.id);
   }
   const removed = new Map<string, string>();
   const removedDirs = new Map<string, string>();
@@ -270,18 +277,23 @@ export async function applyPlan(
   const outcomes: ApplyOutcome[] = selected.map((candidate) => {
     if (failedIds.has(candidate.id)) return { candidateId: candidate.id, status: "failed" };
     const key = frozenKey(candidate.path);
-    let coveredBy = removed.get(key);
-    if (coveredBy === candidate.id) return { candidateId: candidate.id, status: "deleted" };
+    const own = removed.get(key);
+    if (own === candidate.id) return { candidateId: candidate.id, status: "deleted" };
+    if (own) return { candidateId: candidate.id, status: "covered", coveredBy: own };
+    // The nearest attempted ancestor decides: a completed one covers this
+    // selection; a failed one leaves it failed (possibly partially removed)
+    // and names the operation it was inside.
     let parent = dirname(key);
-    while (!coveredBy && parent !== key) {
-      coveredBy = removedDirs.get(parent);
+    while (parent !== key) {
+      const coveredBy = removedDirs.get(parent);
+      if (coveredBy) return { candidateId: candidate.id, status: "covered", coveredBy };
+      const within = failedDirs.get(parent);
+      if (within) return { candidateId: candidate.id, status: "failed", coveredBy: within };
       const next = dirname(parent);
       if (next === parent) break;
       parent = next;
     }
-    return coveredBy
-      ? { candidateId: candidate.id, status: "covered", coveredBy }
-      : { candidateId: candidate.id, status: "unattempted" };
+    return { candidateId: candidate.id, status: "unattempted" };
   });
   return {
     report: {

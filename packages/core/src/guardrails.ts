@@ -264,6 +264,7 @@ export type ApplyRefusalCode =
   | "size_limit_exceeded"
   | "current_size_unavailable"
   | "apply_busy"
+  | "journal_retention_exceeded"
   | "resource_limit_exceeded"
   | "engine_unavailable"
   | "git_tracked"
@@ -290,6 +291,7 @@ export function isApplyRefusedError(error: unknown): error is ApplyRefusedError 
       "size_limit_exceeded",
       "current_size_unavailable",
       "apply_busy",
+      "journal_retention_exceeded",
       "resource_limit_exceeded",
       "engine_unavailable",
       "git_tracked",

@@ -176,9 +176,21 @@ doing so requires authorization for that policy change. Resource budgets are
 independent and remain enforced. Dry-run previews require neither `--yes` nor
 an override, even when the selection exceeds a configured cap.
 
-Store completed reports separately from plans. `deleted` and `covered` account
-for removal; `failed` may include partial recursive removal; `unattempted` means
-that candidate was not scheduled. If the process is killed or its result becomes
+Store completed reports separately from plans. In the machine apply report,
+`deleted` and `covered` account for removal; `failed` may include partial
+recursive removal, and a `failed` outcome with `coveredBy` sat inside that failed
+recursive removal (it may be partly or fully gone and has no failure path of its
+own); `unattempted` means that candidate was not scheduled. Schema-2 journals
+record `removed` or `trash` only for the exact candidate the engine removed,
+keep `covered`/`coveredBy` and `failed`/`coveredBy` as coverage, and end with
+exactly one terminal receipt sealed by a commit record. A `trashMoves` entry
+with `durable: false` moved its payload to `destination` but could not make the
+move durable; its outcome is `failed` and the journal records it `unknown`
+with that destination. If that commit cannot be
+made durable, apply exits 4 with `apply_outcome_unknown` and keeps its lock.
+`stopped` is receipt-level session state, and `unknown` is recovery state when
+that receipt is absent, uncommitted or invalid. `recover` exits 0 only for a
+committed journal the apply lock no longer references. If the process is killed or its result becomes
 uncertain, use `recover --journal PATH --json`, inspect disk, then request a new
 reviewed plan. Recovery never retries or releases a lock. A running PID in a
 recovery observation is advisory; PID reuse and detached children prevent safe

@@ -396,6 +396,9 @@ pub fn apply_plan_controlled_with_activity(
 
     let mut removed = std::collections::HashMap::new();
     let mut removed_dirs = std::collections::HashMap::new();
+    // Recursive removals that failed part-way. A nested selection deduped
+    // under one may already be gone; it was never "unattempted".
+    let mut failed_dirs = std::collections::HashMap::new();
     for (key, entry) in ready {
         if cancelled.load(Ordering::Acquire) {
             break;
@@ -443,6 +446,9 @@ pub fn apply_plan_controlled_with_activity(
             Err(failure) => {
                 outcomes[outcome_index[id]].status = "failed".to_owned();
                 failed_paths.push(failure);
+                if entry.entry_type == EntryType::Directory && !entry.is_symlink {
+                    failed_dirs.insert(key, id);
+                }
             }
         }
     }
@@ -452,17 +458,24 @@ pub fn apply_plan_controlled_with_activity(
             continue;
         }
         let key = &selected_keys[c.id.as_str()];
-        let mut covering = removed.get(key.as_str()).copied();
+        // Nearest attempted ancestor decides: a completed one covers this
+        // selection, a failed one leaves it failed (state uncertain, possibly
+        // partially removed) and names the operation it was inside.
+        let mut covering = removed.get(key.as_str()).map(|id| ("covered", *id));
         let mut parent = Path::new(&key).parent();
         while covering.is_none() {
             let Some(path) = parent else {
                 break;
             };
-            covering = removed_dirs.get(path.to_string_lossy().as_ref()).copied();
+            let spelled = path.to_string_lossy();
+            covering = removed_dirs
+                .get(spelled.as_ref())
+                .map(|id| ("covered", *id))
+                .or_else(|| failed_dirs.get(spelled.as_ref()).map(|id| ("failed", *id)));
             parent = path.parent();
         }
-        if let Some(id) = covering {
-            outcomes[index].status = "covered".to_owned();
+        if let Some((status, id)) = covering {
+            outcomes[index].status = status.to_owned();
             outcomes[index].covered_by = Some(id.to_owned());
         }
     }
@@ -892,6 +905,26 @@ fn delete_entry(
             on_activity,
         )
     })();
+    // Pin the parent before mutating: the directory synced afterwards must be
+    // the one the removal changed, never a replacement under the same name.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let pinned_parent = match path.parent().map(fs::File::open) {
+        Some(Ok(dir)) => dir,
+        Some(Err(err)) => {
+            return Err(path_failure(
+                &entry.path,
+                classify_io_error(&err),
+                err.to_string(),
+            ))
+        }
+        None => {
+            return Err(path_failure(
+                &entry.path,
+                FailureReasonCode::FilesystemError,
+                "missing candidate parent".to_owned(),
+            ))
+        }
+    };
     #[cfg(not(target_os = "linux"))]
     let result = if entry.is_symlink {
         fs::remove_file(path).or_else(|err| {
@@ -926,6 +959,32 @@ fn delete_entry(
         } else {
             Ok(())
         }
+    });
+    // Linux syncs the pinned parent descriptor inside RemovalRoot. Elsewhere,
+    // sync the parent pinned before the removal, after checking its name still
+    // resolves to it, so a power loss cannot roll back a removal the journal
+    // receipt later certifies. std's sync_all is F_FULLFSYNC on Apple
+    // platforms. Windows cannot open a directory handle for flushing through
+    // std; NTFS journals its metadata, and that residual is documented.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let result = result.and_then(|()| {
+        use std::os::unix::fs::MetadataExt;
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("missing candidate parent"))?;
+        let pinned = pinned_parent.metadata()?;
+        let named = fs::metadata(parent)?;
+        if (pinned.dev(), pinned.ino()) != (named.dev(), named.ino()) {
+            return Err(std::io::Error::other(
+                "removed, but the parent directory was replaced before it could be synced; its durability is unknown",
+            ));
+        }
+        pinned_parent.sync_all().map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("removed, but the parent directory could not be synced ({err}); the removal may not survive a power loss"),
+            )
+        })
     });
 
     result.map_err(|err| {
@@ -1255,6 +1314,53 @@ mod tests {
             vec!["deleted", "covered", "unattempted"]
         );
         assert_eq!(outcomes[1].covered_by.as_deref(), Some("cand_a"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_selection_inside_a_failed_recursive_removal_is_failed_not_unattempted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let parent = dir.path().join("a");
+        let nested = parent.join("nested");
+        let locked = parent.join("locked");
+        fs::create_dir_all(nested.join("inner")).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        fs::create_dir_all(&locked).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        fs::write(locked.join("pinned"), b"x").unwrap_or_else(|e| panic!("write: {e}"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500))
+            .unwrap_or_else(|e| panic!("chmod: {e}"));
+        if fs::remove_file(locked.join("pinned")).is_ok() {
+            // Running with CAP_DAC_OVERRIDE (root): no failure to provoke.
+            return;
+        }
+        let mut plan = ScanPlan::empty(dir.path().to_string_lossy().into_owned(), "test");
+        plan.candidates = vec![
+            candidate(&parent.to_string_lossy(), "a", EntryType::Directory, false),
+            candidate(
+                &nested.to_string_lossy(),
+                "nested",
+                EntryType::Directory,
+                false,
+            ),
+        ];
+        plan.selected_candidate_ids = plan.candidates.iter().map(|c| c.id.clone()).collect();
+        let report = apply_plan_controlled(
+            &approved_fixture(&plan),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("apply: {e}"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))
+            .unwrap_or_else(|e| panic!("chmod: {e}"));
+        let outcomes = report
+            .outcomes
+            .unwrap_or_else(|| panic!("missing outcomes"));
+        assert_eq!(outcomes[0].status, "failed");
+        // The nested selection may already be gone; it was inside the failed
+        // operation and must never read as unattempted or removed.
+        assert_eq!(outcomes[1].status, "failed");
+        assert_eq!(outcomes[1].covered_by.as_deref(), Some("cand_a"));
+        assert_eq!(report.failed_count, 1);
     }
 
     #[test]

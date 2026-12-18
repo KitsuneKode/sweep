@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix="sweep-focused-pty-", dir=REPO / "target
                     raise RuntimeError("PTY output ceiling exceeded")
             except OSError:
                 break
-        if proc.returncode not in (0, 4):
+        if proc.returncode not in (0, 1, 4):
             raise RuntimeError(f"active removal exited {proc.returncode}; {text()[-2500:]}")
         if "Aborted." in text():
             raise RuntimeError("active removal lost its session receipt")
@@ -111,21 +111,33 @@ with tempfile.TemporaryDirectory(prefix="sweep-focused-pty-", dir=REPO / "target
             raise RuntimeError("alternate screen was not restored before exit")
         if not (root / other / "node_modules/file").exists():
             raise RuntimeError("cancellation touched the other queued artifact")
-        import json
+        from journal_trust import committed, read_records, recover_committed
         journals = list((root / "config/journals").glob("*.jsonl"))
         if len(journals) != 1:
             raise RuntimeError(f"expected one journal, got {journals}")
-        records = [json.loads(line) for line in journals[0].read_text().splitlines()]
+        records = read_records(journals[0])
         outcomes = [r for r in records if r["type"] == "outcome"]
-        if records[-1]["type"] != "complete" or len(outcomes) != 1 or outcomes[0]["status"] not in ("failed", "deleted"):
+        if not committed(records, root / "config") or len(outcomes) != 1 or outcomes[0]["status"] not in ("failed", "removed", "trash"):
             raise RuntimeError(f"active signal did not commit its trusted outcome: {records}")
         status = outcomes[0]["status"]
+        recovered = recover_committed(bun, journals[0], env)
+        if [c["status"] for c in recovered["candidates"]] != [status]:
+            raise RuntimeError(f"recover disagrees with the journal: {recovered}")
         candidates = [record for record in records if record["type"] == "candidate"]
         if len(candidates) != 1 or outcomes[0]["candidateId"] != candidates[0]["candidateId"]:
             raise RuntimeError("journal outcome does not match the scoped review")
-        expected_exit = 4 if status == "failed" else 0
-        if proc.returncode != expected_exit or current.exists() != (status == "failed"):
-            raise RuntimeError(f"journal, disk and exit disagree: {status}, exit {proc.returncode}")
+        stopped = records[-2]["stopped"]
+        # The signal can also land after the final unlink, while the engine
+        # report or the journal commit is still in flight. The removal is then
+        # complete but the session observed a stop and exits 1 (ABORTED); an
+        # engine that saw the stop also records `stopped`. A stopped receipt
+        # never exits 0, and a failure always exits 4.
+        if status == "failed":
+            exit_ok = proc.returncode == 4
+        else:
+            exit_ok = proc.returncode == 1 or (proc.returncode == 0 and stopped is False)
+        if not exit_ok or current.exists() != (status == "failed"):
+            raise RuntimeError(f"journal, disk and exit disagree: {status}, stopped {stopped}, exit {proc.returncode}")
         deleted, failed = (0, 1) if status == "failed" else (1, 0)
         if not re.search(rf"{deleted} deleted.*0 moved to trash.*{failed} failed.*0 unattempted", text()):
             raise RuntimeError(f"active removal omitted its outcome counts: {text()[-2500:]}")

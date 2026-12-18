@@ -176,7 +176,13 @@ export class PagedReviewSession {
           .map((outcome) => outcome.candidateId),
       );
       const byId = new Map(plan.candidates.map((candidate) => [candidate.id, candidate]));
-      const failed = outcomes?.filter((outcome) => outcome.status === "failed") ?? [];
+      // A failed outcome naming `coveredBy` sat inside that failed recursive
+      // operation; only the operation itself carries a failure path.
+      const failed =
+        outcomes?.filter(
+          (outcome) => outcome.status === "failed" && outcome.coveredBy === undefined,
+        ) ?? [];
+      const failedIds = new Set(failed.map((outcome) => outcome.candidateId));
       if (
         !outcomes ||
         report.targetDir !== plan.targetDir ||
@@ -194,7 +200,9 @@ export class PagedReviewSession {
         outcomes.some((outcome) =>
           outcome.status === "covered"
             ? !outcome.coveredBy || !deleted.has(outcome.coveredBy)
-            : outcome.coveredBy !== undefined,
+            : outcome.status === "failed"
+              ? outcome.coveredBy !== undefined && !failedIds.has(outcome.coveredBy)
+              : outcome.coveredBy !== undefined,
         )
       )
         throw new DiscoveryIndexError(
