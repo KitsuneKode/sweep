@@ -16,11 +16,18 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { name: "theme-color", media: "(prefers-color-scheme: dark)", content: "#0b0d08" },
-      { name: "theme-color", media: "(prefers-color-scheme: light)", content: "#f7f6f0" },
+      { name: "theme-color", media: "(prefers-color-scheme: dark)", content: "#0a0b0c" },
+      { name: "theme-color", media: "(prefers-color-scheme: light)", content: "#fafafa" },
     ],
     links: [
       { rel: "stylesheet", href: css },
+      {
+        rel: "preload",
+        href: "/fonts/Geist-Variable.woff2",
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous",
+      },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
     ],

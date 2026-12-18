@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { ThemeSwitch } from "fumadocs-ui/layouts/shared/slots/theme-switch";
 import {
   Archive,
   ArrowRight,
@@ -34,6 +33,7 @@ import {
   formatBinaryBytes,
   type Phase,
 } from "./content";
+import { SiteFooter, SiteHeader } from "../site-chrome";
 import { QueueDemo } from "./queue-demo";
 
 export function Landing() {
@@ -41,7 +41,7 @@ export function Landing() {
   useReveal(rootRef);
   return (
     <div className="sw" ref={rootRef}>
-      <Header />
+      <SiteHeader />
       <main id="main-content" tabIndex={-1} className="sw-frame">
         <Hero />
         <CatalogStrip />
@@ -52,35 +52,12 @@ export function Landing() {
         <Automation />
         <Start />
       </main>
-      <Footer />
+      <SiteFooter />
     </div>
   );
 }
 
 /* ── Shared pieces ──────────────────────────────────────────────────── */
-
-function Wordmark() {
-  return (
-    <Link
-      to="/"
-      className="sw-wordmark"
-      aria-label="Sweep home"
-      onClick={(event) => {
-        // Already home: a link to the current page would do nothing. Take the
-        // reader to the top, and focus with them so keyboard users land there too.
-        if (window.location.pathname !== "/") return;
-        event.preventDefault();
-        const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-        window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
-        document.getElementById("main-content")?.focus({ preventScroll: true });
-        if (window.location.hash) history.replaceState(null, "", "/");
-      }}
-    >
-      <span className="sw-wordmark-tab" aria-hidden="true" />
-      sweep
-    </Link>
-  );
-}
 
 function SectionHead({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
@@ -136,43 +113,6 @@ function useCopy(text: string) {
     }
   }, [text]);
   return [copied, copy] as const;
-}
-
-/* ── Header ─────────────────────────────────────────────────────────── */
-
-function Header() {
-  return (
-    <header className="sw-top">
-      <div className="sw-top-inner">
-        <Wordmark />
-        <nav aria-label="Primary" className="sw-top-nav">
-          <Link to="/docs/$" params={{ _splat: "users/getting-started" }}>
-            Docs
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "users/safety" }}>
-            Safety
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "users/automation" }}>
-            Automation
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "developer/benchmarks" }}>
-            Benchmarks
-          </Link>
-        </nav>
-        <div className="sw-top-end">
-          <ThemeSwitch className="sw-theme" />
-          <a href="https://github.com/KitsuneKode/sweep">GitHub</a>
-          <Link
-            to="/docs/$"
-            params={{ _splat: "users/getting-started" }}
-            className="sw-btn sw-btn-light sw-btn-sm"
-          >
-            Install
-          </Link>
-        </div>
-      </div>
-    </header>
-  );
 }
 
 /* ── Hero: the product is the hero ──────────────────────────────────── */
@@ -899,145 +839,6 @@ function Start() {
         </Tabs>
       </div>
     </section>
-  );
-}
-
-/* ── Footer ─────────────────────────────────────────────────────────── */
-
-const FOOT_COLUMNS: { title: string; links: [string, string][] }[] = [
-  {
-    title: "Use",
-    links: [
-      ["Getting started", "users/getting-started"],
-      ["Terminal UI", "users/terminal-ui"],
-      ["Safety and trash", "users/safety"],
-      ["Automation", "users/automation"],
-    ],
-  },
-  {
-    title: "Reference",
-    links: [
-      ["Commands", "users/commands"],
-      ["Configuration", "users/configuration"],
-      ["Platforms", "users/platforms"],
-      ["Troubleshooting", "users/troubleshooting"],
-    ],
-  },
-  {
-    title: "Project",
-    links: [
-      ["Architecture", "developer/architecture"],
-      ["Benchmarks", "developer/benchmarks"],
-      ["Roadmap", "developer/roadmap"],
-      ["Contributing", "developer/contributing"],
-    ],
-  },
-];
-
-function Footer() {
-  return (
-    <footer className="sw-foot">
-      <div className="sw-foot-inner">
-        <div className="sw-foot-brand">
-          <Wordmark />
-          <p>Find build artifacts. Remove only what you choose.</p>
-        </div>
-        <nav className="sw-foot-links" aria-label="Footer">
-          {FOOT_COLUMNS.map((column) => (
-            <div key={column.title} className="sw-foot-col">
-              <p>{column.title}</p>
-              {column.links.map(([label, splat]) => (
-                <Link key={splat} to="/docs/$" params={{ _splat: splat }}>
-                  {label}
-                </Link>
-              ))}
-            </div>
-          ))}
-          <div className="sw-foot-col">
-            <p>Elsewhere</p>
-            <a href="https://github.com/KitsuneKode/sweep">GitHub</a>
-            <a href="https://www.npmjs.com/package/@kitsunekode/sweep">npm</a>
-            <Link to="/docs/$" params={{ _splat: "users/privacy" }}>
-              Privacy
-            </Link>
-          </div>
-        </nav>
-        <div className="sw-foot-last">
-          <p>MIT licence · KitsuneKode</p>
-          <a href="#main-content">Back to top</a>
-        </div>
-      </div>
-      <FootWord />
-    </footer>
-  );
-}
-
-/**
- * The closing wordmark fills with colour where the pointer is. The circle
- * eases toward the pointer each frame (no React render), so it trails
- * smoothly instead of snapping. Pointer-and-hover devices only; reduced
- * motion keeps the plain outline.
- */
-function FootWord() {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-    if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const fill = wrap.querySelector<HTMLElement>(".sw-foot-word-fill");
-    if (!fill) return;
-    let target = { x: 0, y: 0 };
-    let at = { x: 0, y: 0 };
-    let radius = 0;
-    let goal = 0;
-    let frame = 0;
-    const step = () => {
-      at = { x: at.x + (target.x - at.x) * 0.18, y: at.y + (target.y - at.y) * 0.18 };
-      radius += (goal - radius) * 0.12;
-      fill.style.setProperty("--x", `${at.x}px`);
-      fill.style.setProperty("--y", `${at.y}px`);
-      fill.style.setProperty("--r", `${radius}px`);
-      const settled =
-        Math.abs(target.x - at.x) < 0.5 &&
-        Math.abs(target.y - at.y) < 0.5 &&
-        Math.abs(goal - radius) < 0.5;
-      frame = settled ? 0 : requestAnimationFrame(step);
-    };
-    const kick = () => {
-      if (!frame) frame = requestAnimationFrame(step);
-    };
-    const move = (event: PointerEvent) => {
-      const box = wrap.getBoundingClientRect();
-      target = { x: event.clientX - box.left, y: event.clientY - box.top };
-      kick();
-    };
-    const enter = (event: PointerEvent) => {
-      const box = wrap.getBoundingClientRect();
-      // Start where the pointer enters, so the fill grows from there.
-      at = target = { x: event.clientX - box.left, y: event.clientY - box.top };
-      goal = 72;
-      kick();
-    };
-    const leave = () => {
-      goal = 0;
-      kick();
-    };
-    wrap.addEventListener("pointermove", move);
-    wrap.addEventListener("pointerenter", enter);
-    wrap.addEventListener("pointerleave", leave);
-    return () => {
-      wrap.removeEventListener("pointermove", move);
-      wrap.removeEventListener("pointerenter", enter);
-      wrap.removeEventListener("pointerleave", leave);
-      cancelAnimationFrame(frame);
-    };
-  }, []);
-  return (
-    <div className="sw-foot-word-wrap" ref={wrapRef} aria-hidden="true">
-      <p className="sw-foot-word">sweep</p>
-      <p className="sw-foot-word sw-foot-word-fill">sweep</p>
-    </div>
   );
 }
 

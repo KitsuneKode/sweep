@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -80,12 +80,30 @@ function commit(cwd: string, file: string, content = `${file}\n`): void {
   git(cwd, "-c", "commit.gpgsign=false", "commit", "-q", "-m", file);
 }
 
+if (process.platform === "win32") setDefaultTimeout(20_000);
+
+// Fixed timestamps keep racy/non-racy index comparisons independent of the
+// runner's clock granularity or how long the preceding git spawns took.
+const SETTLED_MTIME = new Date(1_600_000_000_123);
+const RACY_MTIME = new Date(1_600_000_100_000);
+const RM_RETRY_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
+
+function removeTree(path: string): void {
+  rmSync(path, RM_RETRY_OPTIONS);
+}
+
+function configureTestRepo(dir: string): void {
+  git(dir, "config", "core.fsmonitor", "false");
+  git(dir, "config", "gc.auto", "0");
+  git(dir, "config", "maintenance.auto", "false");
+}
+
 /**
  * Make tracked file mtimes strictly older than the worktree index mtime
  * (matching a normal settled checkout rather than a same-second racily-clean entry).
  */
 function settleWorktree(wt: string): void {
-  const past = new Date(Date.now() - 5_000);
+  const past = SETTLED_MTIME;
   const tracked = git(wt, "ls-files")
     .split(/\r?\n/)
     .filter((line) => line.length > 0);
@@ -98,6 +116,14 @@ function settleWorktree(wt: string): void {
     }
   }
   git(wt, "update-index", "--refresh");
+}
+
+/** Pin one tracked file and the index into the same fixed second. */
+function makeRacyClean(wt: string, file: string): void {
+  utimesSync(join(wt, file), RACY_MTIME, RACY_MTIME);
+  git(wt, "update-index", "--refresh");
+  const gitDir = git(wt, "rev-parse", "--git-dir");
+  utimesSync(join(gitDir, "index"), RACY_MTIME, RACY_MTIME);
 }
 
 /**
@@ -152,11 +178,12 @@ beforeEach(() => {
   repo = join(root, "app");
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  configureTestRepo(repo);
   git(repo, "config", "core.autocrlf", "false");
   commit(repo, "readme");
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeTree(root));
 
 describe.skipIf(!hasGit)("worktree info", () => {
   test("an ordinary checkout is not a worktree", async () => {
@@ -177,11 +204,18 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const index = new WorktreeIndex();
     expect(await index.forProject(done)).toEqual({ of: repo, branch: "done", state: "merged" });
     expect(await index.forProject(open)).toEqual({ of: repo, branch: "open" });
+
+    // A cached local base must still be checked out in the main worktree.
+    const cached = new WorktreeIndex();
+    await cached.forProject(open);
+    git(repo, "switch", "-q", "-c", "different-default", "HEAD~1");
+    expect(await cached.forProject(done)).toEqual({ of: repo, branch: "done" });
   });
 
   testGitFixture("upstream_gone is evaluated before merge classification", async () => {
     const remote = join(root, "remote.git");
     git(root, "init", "-q", "--bare", remote);
+    configureTestRepo(remote);
     git(repo, "remote", "add", "origin", remote);
     git(repo, "push", "-q", "-u", "origin", "main");
     git(repo, "remote", "set-head", "origin", "main");
@@ -357,12 +391,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     writeFileSync(join(cleanWithIgnored, "node_modules", "pkg", "index.js"), "module.exports={}\n");
     writeFileSync(join(cleanWithIgnored, "debug.log"), "ok\n");
 
-    const racilyGitDir = git(racilyClean, "rev-parse", "--git-dir");
-    const racilyMtimeSec = Number(
-      lstatSync(join(racilyClean, "racily-clean.txt"), { bigint: true }).mtimeNs / 1_000_000_000n,
-    );
-    const racilyMtime = new Date(racilyMtimeSec * 1000);
-    utimesSync(join(racilyGitDir, "index"), racilyMtime, racilyMtime);
+    makeRacyClean(racilyClean, "racily-clean.txt");
 
     // Same-length modification catches edits via stat mismatch.
     writeFileSync(join(dirtyTracked, "dirty-tracked.txt"), "654321\n");
@@ -413,6 +442,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const subOrigin = join(root, "sub-origin");
     mkdirSync(subOrigin);
     git(subOrigin, "init", "-q", "-b", "main");
+    configureTestRepo(subOrigin);
     commit(subOrigin, "subfile");
 
     const wtSub = join(root, "wt-sub");
@@ -498,9 +528,11 @@ describe.skipIf(!hasGit)("worktree info", () => {
     // while feature landed into local `main` only -> base MUST be unknown!
     const remote = join(root, "develop-remote.git");
     git(root, "init", "-q", "--bare", "-b", "develop", remote);
+    configureTestRepo(remote);
     const repoWithRemote = join(root, "app-remote");
     mkdirSync(repoWithRemote);
     git(repoWithRemote, "init", "-q", "-b", "main");
+    configureTestRepo(repoWithRemote);
     commit(repoWithRemote, "init");
     git(repoWithRemote, "remote", "add", "origin", remote);
     git(repoWithRemote, "push", "-q", "origin", "main:develop");
@@ -523,6 +555,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const repoDevelop = join(root, "app-develop");
     mkdirSync(repoDevelop);
     git(repoDevelop, "init", "-q", "-b", "main");
+    configureTestRepo(repoDevelop);
     commit(repoDevelop, "base");
     git(repoDevelop, "switch", "-q", "-c", "develop");
     commit(repoDevelop, "develop-only");
@@ -541,6 +574,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const repoDetached = join(root, "app-detached");
     mkdirSync(repoDetached);
     git(repoDetached, "init", "-q", "-b", "main");
+    configureTestRepo(repoDetached);
     commit(repoDetached, "base");
     const wtDetachedMain = join(root, "wt-detached-main");
     git(repoDetached, "worktree", "add", "-q", "-b", "feat-det", wtDetachedMain);
@@ -596,7 +630,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
       const realLog = join(realHeadDir, "sym");
       const movedLog = join(externalLogs, "sym");
       writeFileSync(movedLog, readFileSync(realLog));
-      rmSync(realHeadDir, { recursive: true, force: true });
+      removeTree(realHeadDir);
       symlinkSync(externalLogs, realHeadDir, "dir");
 
       expect(await new WorktreeIndex().forProject(wt)).toEqual({
@@ -621,6 +655,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     async () => {
       const remote = join(root, "locale-remote.git");
       git(root, "init", "-q", "--bare", remote);
+      configureTestRepo(remote);
       git(repo, "remote", "add", "origin", remote);
       git(repo, "push", "-q", "-u", "origin", "main");
       git(repo, "remote", "set-head", "origin", "main");
@@ -659,6 +694,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const repo2 = join(root, "app2");
     mkdirSync(repo2);
     git(repo2, "init", "-q", "-b", "main");
+    configureTestRepo(repo2);
     git(repo2, "config", "core.autocrlf", "false");
     commit(repo2, "readme");
 
@@ -800,6 +836,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const noReflogRepo = join(root, "app-no-reflog");
     mkdirSync(noReflogRepo);
     git(noReflogRepo, "init", "-q", "-b", "main");
+    configureTestRepo(noReflogRepo);
     git(noReflogRepo, "config", "core.autocrlf", "false");
     git(noReflogRepo, "config", "core.logAllRefUpdates", "false");
     commit(noReflogRepo, "init");
@@ -847,6 +884,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const incRepo = join(root, "app-inc-origin");
     mkdirSync(incRepo);
     git(incRepo, "init", "-q", "-b", "main");
+    configureTestRepo(incRepo);
     git(incRepo, "config", "core.autocrlf", "false");
     commit(incRepo, "init");
     const incFile = join(root, "origin-inc.gitconfig");
@@ -863,6 +901,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const caseRepo = join(root, "app-case-origin");
     mkdirSync(caseRepo);
     git(caseRepo, "init", "-q", "-b", "main");
+    configureTestRepo(caseRepo);
     git(caseRepo, "config", "core.autocrlf", "false");
     commit(caseRepo, "init");
     const cfgPath = join(caseRepo, ".git", "config");
@@ -895,6 +934,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const crlfRepo = join(root, "app-crlf");
     mkdirSync(crlfRepo);
     git(crlfRepo, "init", "-q", "-b", "main");
+    configureTestRepo(crlfRepo);
     git(crlfRepo, "config", "core.autocrlf", "true");
     commit(crlfRepo, "init", "hello\r\n");
 
@@ -915,10 +955,8 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const wtCrlfRacy = join(root, "wt-crlf-racy");
     git(crlfRepo, "worktree", "add", "-q", "-b", "feat-crlf-racy", wtCrlfRacy);
     commit(wtCrlfRacy, "racy.txt", "line1\r\nline2\r\n");
-    // Pin index mtime to the entry's mtime so the entry is deterministically racily clean (same-second).
-    const racyGitDir = git(wtCrlfRacy, "rev-parse", "--git-dir");
-    const racyStat = lstatSync(join(wtCrlfRacy, "racy.txt"));
-    utimesSync(join(racyGitDir, "index"), racyStat.atime, racyStat.mtime);
+    // Pin the cached entry and index into one fixed second so the entry is deterministically racily clean.
+    makeRacyClean(wtCrlfRacy, "racy.txt");
     git(crlfRepo, "merge", "-q", "--ff-only", "feat-crlf-racy");
 
     // 2. Required clean filter (must NOT execute the filter program!) -> unknown
@@ -926,6 +964,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const filterRepo = join(root, "app-filter");
     mkdirSync(filterRepo);
     git(filterRepo, "init", "-q", "-b", "main");
+    configureTestRepo(filterRepo);
     git(filterRepo, "config", "core.autocrlf", "false");
     commit(filterRepo, "init");
     const wtFilter = join(root, "wt-filter");
@@ -941,6 +980,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const eolRepo = join(root, "app-core-eol");
     mkdirSync(eolRepo);
     git(eolRepo, "init", "-q", "-b", "main");
+    configureTestRepo(eolRepo);
     git(eolRepo, "config", "core.autocrlf", "false");
     git(eolRepo, "config", "core.eol", "lf");
     commit(eolRepo, "init");
@@ -1215,6 +1255,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     const winRepo = join(root, "app-win-sim");
     mkdirSync(winRepo);
     git(winRepo, "init", "-q", "-b", "main");
+    configureTestRepo(winRepo);
     git(winRepo, "config", "core.autocrlf", "true");
     commit(winRepo, "init.txt", "init\r\n");
 
@@ -1413,6 +1454,104 @@ describe.skipIf(!hasGit)("worktree info", () => {
       expect(winCommands).toContain("cat-file");
     },
   );
+
+  test("untracked files appearing during attribute checks prevent a merged label", async () => {
+    const wt = join(root, "wt-racing-untracked");
+    git(repo, "worktree", "add", "-q", "-b", "racing-untracked", wt);
+    commit(wt, "feature.txt");
+    settleWorktree(wt);
+    git(repo, "merge", "-q", "--ff-only", "racing-untracked");
+    let created = false;
+    const index = new WorktreeIndex(async (gitDir, args, opts) => {
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      if (args.includes("check-attr")) {
+        // Yield to any concurrent ls-files before completing the attribute read.
+        await Promise.resolve();
+        writeFileSync(join(wt, "new-work.txt"), "unsaved");
+        created = true;
+      }
+      return res.status === 0 ? res.stdout : undefined;
+    });
+    expect(await index.forProject(wt)).toEqual({ of: repo, branch: "racing-untracked" });
+    expect(created).toBe(true);
+  });
+
+  test("origin/HEAD symref from for-each-ref avoids extra symbolic-ref spawn, and missing remote/config fails closed", async () => {
+    const remote = join(root, "symref-remote.git");
+    git(root, "init", "-q", "--bare", remote);
+    configureTestRepo(remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
+
+    const wt = join(root, "wt-origin-symref");
+    git(repo, "worktree", "add", "-q", "-b", "wt-origin-symref", wt);
+    commit(wt, "feature.txt", "ok\n");
+    settleWorktree(wt);
+    git(repo, "merge", "-q", "--ff-only", "wt-origin-symref");
+    git(repo, "push", "-q", "origin", "main");
+
+    // 1. Default real for-each-ref includes %(symref), skipping symbolic-ref.
+    const invoked: string[] = [];
+    const spyRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      const cmd = args.find((a) => !a.startsWith("-") && a !== wt);
+      if (cmd) invoked.push(cmd);
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(spyRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+      state: "merged",
+    });
+    expect(invoked).not.toContain("symbolic-ref");
+
+    // The old target still exists at the same commit. Only the symref changes.
+    git(repo, "update-ref", "refs/remotes/origin/other", "HEAD~1");
+    let retargeted = false;
+    const movingBase = new WorktreeIndex((gitDir, args, opts) => {
+      const out = spyRunner(gitDir, args, opts);
+      if (args.includes("check-attr")) {
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other");
+        retargeted = true;
+      }
+      return out;
+    });
+    expect(await movingBase.forProject(wt)).toEqual({ of: repo, branch: "wt-origin-symref" });
+    expect(retargeted).toBe(true);
+    git(repo, "remote", "set-head", "origin", "main");
+
+    // 2. If config fails while remote succeeds, readBranches fails closed (unknown state).
+    const failConfigRunner = (
+      gitDir: string,
+      args: readonly string[],
+      opts?: { stdin?: string | Buffer },
+    ) => {
+      if (args[0] === "config") return undefined;
+      const res = spawnSync("git", [`--git-dir=${gitDir}`, ...args], {
+        encoding: "utf8",
+        env: GIT_ENV,
+        ...(opts?.stdin !== undefined ? { input: opts.stdin } : {}),
+      });
+      return res.status === 0 ? res.stdout : undefined;
+    };
+    expect(await new WorktreeIndex(failConfigRunner).forProject(wt)).toEqual({
+      of: repo,
+      branch: "wt-origin-symref",
+    });
+  });
 });
 
 test.skipIf(process.platform === "win32")(
@@ -1435,7 +1574,7 @@ test.skipIf(process.platform === "win32")(
       process.chdir(previousCwd);
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
-      rmSync(dir, { recursive: true, force: true });
+      removeTree(dir);
     }
   },
 );

@@ -114,6 +114,11 @@ pub struct WalkEntry {
     /// this entry (`true` when the name declares no marker). Checked once
     /// here so found and sized events classify identically.
     pub has_project_marker: bool,
+    /// Nested `.git` detection result captured during directory sizing:
+    /// `Some(true)` if a `.git` entry was seen inside this subtree,
+    /// `Some(false)` if complete bounded sizing confirmed none exist, or
+    /// `None` if unsized, incomplete, or outside search bounds.
+    pub nested_git: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -849,6 +854,7 @@ fn scan_dir_entries(
                 bytes_known: false,
                 modified_ms,
                 has_project_marker,
+                nested_git: None,
             };
             if let Some(on_match) = ctx.hooks.and_then(|h| h.on_match) {
                 on_match(&entry);
@@ -1218,6 +1224,24 @@ impl HardlinkTracker {
     }
 }
 
+const MAX_NESTED_GIT_DIRS: usize = 100_000;
+const MAX_NESTED_GIT_ENTRIES: usize = 1_000_000;
+const MAX_NESTED_GIT_DEPTH: u8 = 128;
+
+fn is_dot_git_entry_name(name: &std::ffi::OsStr) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        name.to_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(".git"))
+    } else {
+        name == std::ffi::OsStr::new(".git")
+    }
+}
+
+struct PendingSizeDir {
+    path: std::path::PathBuf,
+    depth: u8,
+}
+
 struct SizeContext<'a> {
     budget: &'a ResourceBudget,
     cancelled: Option<&'a AtomicBool>,
@@ -1227,9 +1251,14 @@ struct SizeContext<'a> {
     /// Per-job caps on the transient dedup sets and pending queue. These sets
     /// die with the job, so they bound peak memory - not a cumulative total.
     dedup_cap: usize,
+    hardlink_dedup_cap: usize,
     pending_cap: usize,
     pending: AtomicUsize,
     path_bytes: AtomicUsize,
+    nested_dirs: AtomicUsize,
+    nested_entries: AtomicUsize,
+    has_git_entry: AtomicBool,
+    nested_git_within_bounds: AtomicBool,
     links: Mutex<HashMap<(u64, u64), SharedInode>>,
     dirs: Mutex<HashSet<(u64, u64)>>,
 }
@@ -1251,7 +1280,8 @@ impl Drop for SizeContext<'_> {
             .unwrap_or_else(|p| p.into_inner())
             .len();
         let dirs = self.dirs.get_mut().unwrap_or_else(|p| p.into_inner()).len();
-        self.budget.release_sizing_identities(links + dirs);
+        self.budget.release_sizing_hardlink_identities(links);
+        self.budget.release_sizing_directory_identities(dirs);
         self.budget
             .release_sizing_directories(*self.pending.get_mut(), *self.path_bytes.get_mut());
     }
@@ -1261,8 +1291,9 @@ impl Drop for SizeContext<'_> {
 /// paths globally; this caps the in-flight stack per sizing job only.
 fn queue_sizing_dir(
     ctx: &SizeContext<'_>,
-    children: &mut Vec<std::path::PathBuf>,
+    children: &mut Vec<PendingSizeDir>,
     path: std::path::PathBuf,
+    depth: u8,
 ) -> bool {
     if ctx.pending.fetch_add(1, Ordering::Relaxed) >= ctx.pending_cap {
         ctx.pending.fetch_sub(1, Ordering::Relaxed);
@@ -1274,7 +1305,7 @@ fn queue_sizing_dir(
         return false;
     }
     ctx.path_bytes.fetch_add(bytes, Ordering::Relaxed);
-    children.push(path);
+    children.push(PendingSizeDir { path, depth });
     true
 }
 
@@ -1369,7 +1400,7 @@ fn price_sizing_inode(
         } else {
             0
         }
-    } else if seen.len() >= ctx.dedup_cap || !ctx.budget.sizing_identity() {
+    } else if seen.len() >= ctx.hardlink_dedup_cap || !ctx.budget.sizing_hardlink_identity() {
         // Set at cap: count the link anyway (overcount, flagged partial)
         // rather than undercounting zero or killing the scan.
         if let Some(tracker) = ctx.tracker {
@@ -1401,7 +1432,7 @@ const SIZE_DIR_BATCH: usize = 64;
 const SIZE_PAR_DEPTH: u8 = 3;
 
 fn size_children(
-    children: &mut Vec<std::path::PathBuf>,
+    children: &mut Vec<PendingSizeDir>,
     ctx: &SizeContext<'_>,
     depth: u8,
 ) -> SubtreeSize {
@@ -1413,7 +1444,7 @@ fn size_children(
     let result = if ctx.parallel && depth < SIZE_PAR_DEPTH && children.len() >= 4 {
         children
             .par_iter()
-            .map(|path| size_directories(path, ctx, depth + 1))
+            .map(|child| size_directories(&child.path, ctx, child.depth))
             .reduce(
                 || initial,
                 |mut a, b| {
@@ -1422,8 +1453,8 @@ fn size_children(
                 },
             )
     } else {
-        children.iter().fold(initial, |mut total, path| {
-            total.merge(size_directories(path, ctx, SIZE_PAR_DEPTH));
+        children.iter().fold(initial, |mut total, child| {
+            total.merge(size_directories(&child.path, ctx, child.depth));
             total
         })
     };
@@ -1437,13 +1468,20 @@ fn size_children(
 /// levels; below that a local LIFO replaces recursion. Deep trees hold no fd
 /// per ancestor and cannot exhaust the stack just by increasing depth.
 fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSize {
-    let mut pending = vec![root.to_path_buf()];
+    let mut pending = vec![PendingSizeDir {
+        path: root.to_path_buf(),
+        depth,
+    }];
     let mut total = SubtreeSize {
         bytes: 0,
         unique_bytes: 0,
         complete: true,
     };
-    while let Some(dir) = pending.pop() {
+    while let Some(PendingSizeDir {
+        path: dir,
+        depth: dir_depth,
+    }) = pending.pop()
+    {
         ctx.pending.fetch_sub(1, Ordering::Relaxed);
         let bytes = dir.as_os_str().len();
         ctx.path_bytes.fetch_sub(bytes, Ordering::Relaxed);
@@ -1483,11 +1521,17 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
             let mut dirs = ctx.dirs.lock().unwrap_or_else(|p| p.into_inner());
             // Skip repeats and capped-set inserts alike - without the dedup
             // entry a hardlinked-dir cycle could recurse forever.
-            if dirs.contains(&key) || dirs.len() >= ctx.dedup_cap || !ctx.budget.sizing_identity() {
+            if dirs.contains(&key)
+                || dirs.len() >= ctx.dedup_cap
+                || !ctx.budget.sizing_directory_identity()
+            {
                 total.complete = false;
                 continue;
             }
             dirs.insert(key);
+        }
+        if ctx.nested_dirs.fetch_add(1, Ordering::Relaxed) >= MAX_NESTED_GIT_DIRS {
+            ctx.nested_git_within_bounds.store(false, Ordering::Relaxed);
         }
         total.merge(price_sizing_inode(&meta, ctx, || dir.clone()));
         let items = match fs::read_dir(&dir) {
@@ -1498,11 +1542,13 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
             }
         };
         let mut children = Vec::with_capacity(SIZE_DIR_BATCH);
+        let mut dir_entries: usize = 0;
         for item in items {
             if ctx.stopped() {
                 total.complete = false;
                 break;
             }
+            dir_entries = dir_entries.saturating_add(1);
             let item = match item {
                 Ok(item) => item,
                 Err(_) => {
@@ -1510,6 +1556,9 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
                     continue;
                 }
             };
+            if dir_depth <= MAX_NESTED_GIT_DEPTH && is_dot_git_entry_name(&item.file_name()) {
+                ctx.has_git_entry.store(true, Ordering::Relaxed);
+            }
             let ft = match item.file_type() {
                 Ok(ft) => ft,
                 Err(_) => {
@@ -1517,12 +1566,16 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
                     continue;
                 }
             };
+            let child_depth = dir_depth.saturating_add(1);
             // On Unix a directory dirent needs no separate stat until its job
             // starts. Windows must inspect reparse attributes first.
             #[cfg(not(windows))]
             if ft.is_dir() {
+                if dir_depth >= MAX_NESTED_GIT_DEPTH {
+                    ctx.nested_git_within_bounds.store(false, Ordering::Relaxed);
+                }
                 let path = item.path();
-                if !queue_sizing_dir(ctx, &mut children, path) {
+                if !queue_sizing_dir(ctx, &mut children, path, child_depth) {
                     total.complete = false;
                     break;
                 }
@@ -1531,8 +1584,11 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
             if ft.is_dir() {
                 match item.metadata() {
                     Ok(meta) if !meta_is_reparse_point(&meta) => {
+                        if dir_depth >= MAX_NESTED_GIT_DEPTH {
+                            ctx.nested_git_within_bounds.store(false, Ordering::Relaxed);
+                        }
                         let path = item.path();
-                        if !queue_sizing_dir(ctx, &mut children, path) {
+                        if !queue_sizing_dir(ctx, &mut children, path, child_depth) {
                             total.complete = false;
                             break;
                         }
@@ -1548,8 +1604,11 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
                     Ok(meta)
                         if meta.is_dir() && !meta.is_symlink() && !meta_is_reparse_point(&meta) =>
                     {
+                        if dir_depth >= MAX_NESTED_GIT_DEPTH {
+                            ctx.nested_git_within_bounds.store(false, Ordering::Relaxed);
+                        }
                         let path = item.path();
-                        if !queue_sizing_dir(ctx, &mut children, path) {
+                        if !queue_sizing_dir(ctx, &mut children, path, child_depth) {
                             total.complete = false;
                             break;
                         }
@@ -1561,15 +1620,23 @@ fn size_directories(root: &Path, ctx: &SizeContext<'_>, depth: u8) -> SubtreeSiz
                 }
             }
             if children.len() >= SIZE_DIR_BATCH {
-                if depth < SIZE_PAR_DEPTH {
-                    total.merge(size_children(&mut children, ctx, depth));
+                if dir_depth < SIZE_PAR_DEPTH {
+                    total.merge(size_children(&mut children, ctx, dir_depth));
                 } else {
                     pending.append(&mut children);
                 }
             }
         }
-        if depth < SIZE_PAR_DEPTH {
-            total.merge(size_children(&mut children, ctx, depth));
+        if ctx
+            .nested_entries
+            .fetch_add(dir_entries, Ordering::Relaxed)
+            .saturating_add(dir_entries)
+            > MAX_NESTED_GIT_ENTRIES
+        {
+            ctx.nested_git_within_bounds.store(false, Ordering::Relaxed);
+        }
+        if dir_depth < SIZE_PAR_DEPTH {
+            total.merge(size_children(&mut children, ctx, dir_depth));
         } else {
             pending.append(&mut children);
         }
@@ -1607,31 +1674,50 @@ pub fn measure_size_with_budget_controlled_tracked(
     cancelled: Option<&AtomicBool>,
     tracker: Option<&HardlinkTracker>,
 ) -> SubtreeSize {
+    measure_size_with_hints(path, exact, budget, cancelled, tracker).0
+}
+
+fn measure_size_with_hints(
+    path: &Utf8Path,
+    exact: bool,
+    budget: &ResourceBudget,
+    cancelled: Option<&AtomicBool>,
+    tracker: Option<&HardlinkTracker>,
+) -> (SubtreeSize, Option<bool>) {
     if budget.failed() || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return SubtreeSize {
-            bytes: 0,
-            unique_bytes: 0,
-            complete: false,
-        };
+        return (
+            SubtreeSize {
+                bytes: 0,
+                unique_bytes: 0,
+                complete: false,
+            },
+            None,
+        );
     }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(_) => {
-            return SubtreeSize {
-                bytes: 0,
-                unique_bytes: 0,
-                complete: false,
-            }
+            return (
+                SubtreeSize {
+                    bytes: 0,
+                    unique_bytes: 0,
+                    complete: false,
+                },
+                None,
+            )
         }
     };
     if meta.is_symlink() || meta_is_reparse_point(&meta) || !meta.is_dir() {
         if meta.len() > 9_007_199_254_740_991 {
             budget.fail("byte counter overflow");
-            return SubtreeSize {
-                bytes: 0,
-                unique_bytes: 0,
-                complete: false,
-            };
+            return (
+                SubtreeSize {
+                    bytes: 0,
+                    unique_bytes: 0,
+                    complete: false,
+                },
+                Some(false),
+            );
         }
         let bytes = if exact && !meta.is_file() && !meta.is_symlink() {
             0
@@ -1670,30 +1756,39 @@ pub fn measure_size_with_budget_controlled_tracked(
                 (0, false)
             }
         };
-        return SubtreeSize {
-            bytes,
-            unique_bytes,
-            complete,
-        };
+        return (
+            SubtreeSize {
+                bytes,
+                unique_bytes,
+                complete,
+            },
+            Some(false),
+        );
     }
     // No admission charge: the walk already bounded this path globally. Sizing
     // bounds its own transient state via per-job caps; a scan-level failure
     // still propagates through `budget.failed()` polls inside the job.
     if budget.failed() {
-        return SubtreeSize {
-            bytes: 0,
-            unique_bytes: 0,
-            complete: false,
-        };
+        return (
+            SubtreeSize {
+                bytes: 0,
+                unique_bytes: 0,
+                complete: false,
+            },
+            None,
+        );
     }
     let (dedup_cap, pending_cap) = budget.sizing_caps();
     let root_bytes = path.as_std_path().as_os_str().len();
     if !budget.sizing_directory(root_bytes) {
-        return SubtreeSize {
-            bytes: 0,
-            unique_bytes: 0,
-            complete: false,
-        };
+        return (
+            SubtreeSize {
+                bytes: 0,
+                unique_bytes: 0,
+                complete: false,
+            },
+            None,
+        );
     }
     let ctx = SizeContext {
         budget,
@@ -1702,9 +1797,14 @@ pub fn measure_size_with_budget_controlled_tracked(
         exact,
         parallel: sizing_pool().is_some(),
         dedup_cap,
+        hardlink_dedup_cap: budget.sizing_hardlink_identity_cap(),
         pending_cap,
         pending: AtomicUsize::new(1),
         path_bytes: AtomicUsize::new(root_bytes),
+        nested_dirs: AtomicUsize::new(0),
+        nested_entries: AtomicUsize::new(0),
+        has_git_entry: AtomicBool::new(false),
+        nested_git_within_bounds: AtomicBool::new(true),
         links: Mutex::new(HashMap::new()),
         dirs: Mutex::new(HashSet::new()),
     };
@@ -1734,7 +1834,16 @@ pub fn measure_size_with_budget_controlled_tracked(
             }
         }
     }
-    result
+    let nested_git = if !ctx.nested_git_within_bounds.load(Ordering::Relaxed) {
+        None
+    } else if ctx.has_git_entry.load(Ordering::Relaxed) {
+        Some(true)
+    } else if result.complete {
+        Some(false)
+    } else {
+        None
+    };
+    (result, nested_git)
 }
 
 /// GNU du -sb apparent size on Linux, counting repeated hard links once.
@@ -1782,11 +1891,11 @@ pub fn apply_size_estimates_with_tracker(
     tracker: Option<&HardlinkTracker>,
 ) {
     let apply_one = |entry: &mut WalkEntry| {
-        let size =
-            measure_size_with_budget_controlled_tracked(&entry.path, exact, budget, None, tracker);
+        let (size, nested_git) = measure_size_with_hints(&entry.path, exact, budget, None, tracker);
         entry.estimated_bytes = size.bytes;
         entry.unique_bytes = size.unique_bytes;
         entry.bytes_known = size.complete;
+        entry.nested_git = nested_git;
     };
     match sizing_pool() {
         Some(pool) => pool.install(|| entries.par_iter_mut().for_each(apply_one)),
@@ -1828,23 +1937,17 @@ pub fn size_entries_progressively_with_tracker(
     tracker: Option<&HardlinkTracker>,
 ) {
     let Some(pool) = sizing_pool() else {
-        for entry in receiver {
-            on_sized(
-                &entry,
-                measure_size_with_budget_controlled_tracked(
-                    &entry.path,
-                    exact,
-                    budget,
-                    None,
-                    tracker,
-                ),
-            );
+        for mut entry in receiver {
+            let (size, nested_git) =
+                measure_size_with_hints(&entry.path, exact, budget, None, tracker);
+            entry.nested_git = nested_git;
+            on_sized(&entry, size);
         }
         return;
     };
     let pending = (Mutex::new(0usize), Condvar::new());
     pool.in_place_scope(|scope| {
-        for entry in receiver {
+        for mut entry in receiver {
             let mut count = pending.0.lock().unwrap_or_else(|p| p.into_inner());
             while *count >= 32 {
                 count = pending.1.wait(count).unwrap_or_else(|p| p.into_inner());
@@ -1862,16 +1965,10 @@ pub fn size_entries_progressively_with_tracker(
                     }
                 }
                 let _permit = Permit(pending);
-                on_sized(
-                    &entry,
-                    measure_size_with_budget_controlled_tracked(
-                        &entry.path,
-                        exact,
-                        budget,
-                        None,
-                        tracker,
-                    ),
-                );
+                let (size, nested_git) =
+                    measure_size_with_hints(&entry.path, exact, budget, None, tracker);
+                entry.nested_git = nested_git;
+                on_sized(&entry, size);
             });
         }
     });
@@ -1978,9 +2075,14 @@ mod tests {
                 exact,
                 parallel: false,
                 dedup_cap: 1,
+                hardlink_dedup_cap: 1,
                 pending_cap: 1,
                 pending: AtomicUsize::new(1),
                 path_bytes: AtomicUsize::new(bytes),
+                nested_dirs: AtomicUsize::new(0),
+                nested_entries: AtomicUsize::new(0),
+                has_git_entry: AtomicBool::new(false),
+                nested_git_within_bounds: AtomicBool::new(true),
                 links: Mutex::new(HashMap::new()),
                 dirs: Mutex::new(HashSet::new()),
             };
@@ -1995,8 +2097,8 @@ mod tests {
             drop(ctx);
             assert!(budget.sizing_directory(bytes));
             budget.release_sizing_directories(1, bytes);
-            assert!(budget.sizing_identity());
-            budget.release_sizing_identities(1);
+            assert!(budget.sizing_directory_identity());
+            budget.release_sizing_directory_identities(1);
             assert!(!budget.failed());
         }
         cancel.store(false, Ordering::Release);
@@ -2072,9 +2174,14 @@ mod tests {
             cancelled: None,
             tracker: None,
             dedup_cap,
+            hardlink_dedup_cap: budget.sizing_hardlink_identity_cap(),
             pending_cap,
             pending: AtomicUsize::new(0),
             path_bytes: AtomicUsize::new(0),
+            nested_dirs: AtomicUsize::new(0),
+            nested_entries: AtomicUsize::new(0),
+            has_git_entry: AtomicBool::new(false),
+            nested_git_within_bounds: AtomicBool::new(true),
             links: Mutex::new(HashMap::new()),
             dirs: Mutex::new(HashSet::new()),
         };
@@ -2099,14 +2206,15 @@ mod tests {
         fs::write(&source, vec![0u8; 64]).unwrap_or_else(|err| panic!("write failed: {err}"));
         fs::hard_link(&source, dir.path().join("copy"))
             .unwrap_or_else(|err| panic!("link failed: {err}"));
-        // The root directory and one inode fill the shared cap=2, so both
-        // links count and the result is a flagged upper bound, not a dead scan.
+        // The root directory uses the dedicated directory lane. With the
+        // hardlink lane capped at one inode, the second pair counts twice and
+        // the result is a flagged upper bound, not a dead scan.
         let other = dir.path().join("other");
         fs::write(&other, vec![0u8; 64]).unwrap_or_else(|err| panic!("write failed: {err}"));
         fs::hard_link(&other, dir.path().join("other2"))
             .unwrap_or_else(|err| panic!("link failed: {err}"));
         let budget = ResourceBudget::new(ScanLimits {
-            max_identities: 2,
+            max_identities: 1,
             ..ScanLimits::default()
         });
         let size = measure_size_with_budget(
@@ -2116,10 +2224,11 @@ mod tests {
         );
         assert_eq!(size.bytes, 192); // source once; other+other2 overcounted
         assert!(!size.complete);
-        assert!(budget.sizing_identity());
-        assert!(budget.sizing_identity());
-        assert!(!budget.sizing_identity());
-        budget.release_sizing_identities(2);
+        assert!(budget.sizing_hardlink_identity());
+        assert!(!budget.sizing_hardlink_identity());
+        assert!(budget.sizing_directory_identity());
+        budget.release_sizing_hardlink_identities(1);
+        budget.release_sizing_directory_identities(1);
         // And critically: the shared budget was never tripped by sizing.
         assert!(!budget.failed());
     }
@@ -2789,5 +2898,61 @@ mod tests {
         assert!(names.contains(&"node_modules".to_owned()));
         assert!(names.contains(&"dist".to_owned()));
         assert!(dirs.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn sizing_records_nested_git_presence_for_walk_entries() {
+        let dir = tempdir().unwrap_or_else(|err| panic!("failed to create tempdir: {err}"));
+        let root = Utf8Path::from_path(dir.path()).unwrap_or_else(|| panic!("not UTF-8"));
+        let clean_nm = root.join("clean").join("node_modules");
+        let dirty_nm = root.join("dirty").join("node_modules");
+        let gitfile_nm = root.join("gitfile").join("node_modules");
+        fs::create_dir_all(clean_nm.join("pkg").as_std_path())
+            .unwrap_or_else(|err| panic!("mkdir failed: {err}"));
+        fs::write(clean_nm.join("pkg").join("index.js").as_std_path(), b"1")
+            .unwrap_or_else(|err| panic!("write failed: {err}"));
+        fs::create_dir_all(dirty_nm.join("pkg").join(".git").as_std_path())
+            .unwrap_or_else(|err| panic!("mkdir failed: {err}"));
+        fs::write(dirty_nm.join("pkg").join("index.js").as_std_path(), b"1")
+            .unwrap_or_else(|err| panic!("write failed: {err}"));
+        fs::create_dir_all(gitfile_nm.join("sub").as_std_path())
+            .unwrap_or_else(|err| panic!("mkdir failed: {err}"));
+        fs::write(
+            gitfile_nm.join("sub").join(".git").as_std_path(),
+            b"gitdir: /tmp/somewhere\n",
+        )
+        .unwrap_or_else(|err| panic!("write failed: {err}"));
+
+        let mut walk = walk_matched_entries(root, &WalkConfig::default());
+        apply_size_estimates(&mut walk.entries, false);
+        let hints: HashMap<String, Option<bool>> = walk
+            .entries
+            .into_iter()
+            .map(|entry| (entry.path.to_string(), entry.nested_git))
+            .collect();
+        assert_eq!(hints.get(clean_nm.as_str()).copied(), Some(Some(false)));
+        assert_eq!(hints.get(dirty_nm.as_str()).copied(), Some(Some(true)));
+        assert_eq!(hints.get(gitfile_nm.as_str()).copied(), Some(Some(true)));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_nm = root.join("locked").join("node_modules");
+            let unreadable = locked_nm.join("secret");
+            fs::create_dir_all(unreadable.as_std_path())
+                .unwrap_or_else(|err| panic!("mkdir failed: {err}"));
+            fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o000))
+                .unwrap_or_else(|err| panic!("chmod 000 failed: {err}"));
+            // Elevated users may still be able to enumerate this directory.
+            if fs::read_dir(unreadable.as_std_path()).is_err() {
+                let mut locked_walk =
+                    walk_matched_entries(root.join("locked").as_path(), &WalkConfig::default());
+                apply_size_estimates(&mut locked_walk.entries, false);
+                assert_eq!(locked_walk.entries.len(), 1);
+                assert_eq!(locked_walk.entries[0].nested_git, None);
+            }
+            fs::set_permissions(unreadable.as_std_path(), fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|err| panic!("chmod 755 failed: {err}"));
+        }
     }
 }

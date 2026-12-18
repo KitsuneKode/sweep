@@ -107,6 +107,8 @@ interface RepoBranches {
   baseRef: string | undefined;
   /** Commit OID of the verified base ref. */
   baseOid: string | undefined;
+  /** Whether origin/HEAD rather than the main worktree selected the base. */
+  hasOrigin: boolean;
   /** Local branches that are ancestors of `baseOid`, mapped to their tip OID. */
   merged: ReadonlyMap<string, string>;
   gone: ReadonlySet<string>;
@@ -1149,10 +1151,17 @@ export class WorktreeIndex {
       return { of, branch };
     }
 
-    // Re-verify budget, HEAD branch, branch tip OID, and base ref OID after
-    // cleanliness checks to close concurrent commit/switch/base-move races.
+    // A retargeted HEAD can leave the former base ref and its OID intact.
+    // Recheck the selector as well as both tips after all awaited work.
+    const selector = repo.hasOrigin
+      ? readContainedGitMetaFile(common, ["refs"], ["remotes", "origin", "HEAD"], POINTER_MAX_BYTES)
+      : undefined;
+    const stillDefault = selector
+      ? selector.status === "ok" && selector.text.trim() === `ref: ${repo.baseRef}`
+      : readCheckedOutBranch(common) === repo.base;
     if (
       this.isExpired() ||
+      !stillDefault ||
       readCheckedOutBranch(gitDir) !== branch ||
       readBranchTipOid(common, branch) !== tipOid ||
       readFullRefOid(common, repo.baseRef) !== repo.baseOid
@@ -1290,15 +1299,17 @@ export class WorktreeIndex {
       }
     }
 
-    // Check unsafe conversion attributes (`filter`, `working-tree-encoding`) for
-    // all tracked paths without running filters. When weak entries need content
-    // proof, also query `text` and `eol` in the same pass.
+    // Attribute and staged-change checks can overlap. Check untracked files
+    // only after both and any content reads have completed.
     const needsContentProof = weakEntries.length > 0;
     const checkAttrs = needsContentProof ? WEAK_CONVERSION_ATTRS : UNSAFE_CONVERSION_ATTRS;
     const eolAttrsByPath = needsContentProof ? new Map<string, PathEolAttrs>() : undefined;
-    if (indexEntries.length > 0) {
+    let cleanCheckFailed = false;
+
+    const checkAttrsPromise = (async (): Promise<boolean> => {
+      if (indexEntries.length === 0) return true;
       for (let start = 0; start < indexEntries.length; start += CHECK_ATTR_CHUNK_PATHS) {
-        if (this.isExpired()) return false;
+        if (cleanCheckFailed || this.isExpired()) return false;
         const slice = indexEntries.slice(start, start + CHECK_ATTR_CHUNK_PATHS);
         const stdin = `${slice.map((entry) => entry.path).join("\0")}\0`;
         const attrOut = await this.runBoundedGit(
@@ -1313,10 +1324,10 @@ export class WorktreeIndex {
           return false;
         }
       }
-    }
+      return true;
+    })();
 
-    // Check staged changes (index vs tipOid tree, no worktree reads, no filters).
-    const diffCached = await this.runBoundedGit(gitDir, [
+    const diffCachedPromise = this.runBoundedGit(gitDir, [
       "diff-index",
       "--cached",
       "--quiet",
@@ -1325,11 +1336,26 @@ export class WorktreeIndex {
       "--ignore-submodules=none",
       tipOid,
       "--",
-    ]);
-    if (diffCached === undefined) return false;
+    ]).then((out) => {
+      if (out === undefined) cleanCheckFailed = true;
+      return out;
+    });
 
-    // Check untracked non-ignored files with Git itself (`core.untrackedCache=false`
-    // and `core.fsmonitor=false` are already set by `gitSafeArgs()`).
+    const [attrsOk, diffCached] = await Promise.all([checkAttrsPromise, diffCachedPromise]);
+    if (!attrsOk || diffCached === undefined) return false;
+
+    // Content proof for every weak-stat entry (and all entries on Windows),
+    // running no filters and strictly enforcing byte/file/deadline bounds.
+    if (needsContentProof) {
+      const proven = await this.verifyWeakEntriesContent(
+        gitDir,
+        realRoot,
+        weakEntries,
+        eolAttrsByPath!,
+      );
+      if (!proven) return false;
+    }
+
     const untracked = await this.runBoundedGit(
       gitDir,
       [
@@ -1344,18 +1370,6 @@ export class WorktreeIndex {
       { maxStdoutBytes: MAX_UNTRACKED_STDOUT },
     );
     if (untracked === undefined || untracked.length > 0) return false;
-
-    // Content proof for every weak-stat entry (and all entries on Windows),
-    // running no filters and strictly enforcing byte/file/deadline bounds.
-    if (needsContentProof) {
-      const proven = await this.verifyWeakEntriesContent(
-        gitDir,
-        realRoot,
-        weakEntries,
-        eolAttrsByPath!,
-      );
-      if (!proven) return false;
-    }
 
     // Post-check stability: reject if deadline expired, in-progress markers
     // appeared, the index file identity/checksum changed, or any tracked file
@@ -1572,12 +1586,16 @@ export class WorktreeIndex {
     const remoteOids = new Map<string, string>();
     const gone = new Set<string>();
     let hasOriginRefs = false;
+    let originHeadSymref: string | undefined;
 
     for (const line of listing.split("\n")) {
       if (!line) continue;
-      const [ref = "", oid = "", track = ""] = line.split("\0");
+      const [ref = "", oid = "", track = "", symref = ""] = line.split("\0");
       if (ref === "refs/remotes/origin/HEAD" || ref.startsWith(ORIGIN_REMOTES)) {
         hasOriginRefs = true;
+        if (ref === "refs/remotes/origin/HEAD" && symref) {
+          originHeadSymref = symref;
+        }
         if (oid && HEX_OID.test(oid)) remoteOids.set(ref, oid);
       } else if (ref.startsWith(HEADS)) {
         const name = ref.slice(HEADS.length);
@@ -1588,9 +1606,13 @@ export class WorktreeIndex {
 
     // Resolve remotes and config with Git itself so `[include]`, `[includeIf]`,
     // and case-insensitive section names (e.g. `[REMOTE "origin"]`) work
-    // identically to Git. Any failure to read config or remotes fails closed.
-    const remotesOut = await this.runBoundedGit(common, ["remote"]);
-    if (remotesOut === undefined) return undefined;
+    // identically to Git. Run both read-only queries concurrently after
+    // `for-each-ref` succeeds; any failure fails closed.
+    const [remotesOut, repoConfigOut] = await Promise.all([
+      this.runBoundedGit(common, ["remote"]),
+      this.runBoundedGit(common, ["config", "--list", "--null"]),
+    ]);
+    if (remotesOut === undefined || repoConfigOut === undefined) return undefined;
     const remotes = new Set(
       remotesOut
         .split(/\r?\n/)
@@ -1598,8 +1620,6 @@ export class WorktreeIndex {
         .filter((line) => line.length > 0),
     );
 
-    const repoConfigOut = await this.runBoundedGit(common, ["config", "--list", "--null"]);
-    if (repoConfigOut === undefined) return undefined;
     const repoConfig = parseGitConfigNull(repoConfigOut);
     let hasOriginConfig = false;
     for (const key of repoConfig.keys()) {
@@ -1621,11 +1641,9 @@ export class WorktreeIndex {
     let base: string | undefined;
 
     if (hasOrigin) {
-      const symrefOut = await this.runBoundedGit(common, [
-        "symbolic-ref",
-        "refs/remotes/origin/HEAD",
-      ]);
-      const targetRef = symrefOut?.trim();
+      const targetRef =
+        originHeadSymref ??
+        (await this.runBoundedGit(common, ["symbolic-ref", "refs/remotes/origin/HEAD"]))?.trim();
       if (targetRef) {
         const targetOid =
           remoteOids.get(targetRef) ??
@@ -1651,7 +1669,14 @@ export class WorktreeIndex {
     }
 
     if (!baseRef || !baseOid) {
-      return { base: undefined, baseRef: undefined, baseOid: undefined, merged: new Map(), gone };
+      return {
+        hasOrigin,
+        base: undefined,
+        baseRef: undefined,
+        baseOid: undefined,
+        merged: new Map(),
+        gone,
+      };
     }
 
     // Pin the ancestry query to the exact observed `baseOid`.
@@ -1662,7 +1687,14 @@ export class WorktreeIndex {
       "refs/heads",
     ]);
     if (mergedOut === undefined) {
-      return { base: undefined, baseRef: undefined, baseOid: undefined, merged: new Map(), gone };
+      return {
+        hasOrigin,
+        base: undefined,
+        baseRef: undefined,
+        baseOid: undefined,
+        merged: new Map(),
+        gone,
+      };
     }
     const merged = new Map<string, string>();
     for (const line of mergedOut.split("\n")) {
@@ -1672,6 +1704,6 @@ export class WorktreeIndex {
         merged.set(ref.slice(HEADS.length), oid);
       }
     }
-    return { base, baseRef, baseOid, merged, gone };
+    return { hasOrigin, base, baseRef, baseOid, merged, gone };
   }
 }

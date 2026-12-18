@@ -10,8 +10,9 @@ Interactive controls (slider, radio group, tabs, copy field) come from the
 [Fluid Functionalism](https://www.fluidfunctionalism.com) shadcn registry,
 configured in `components.json`. Update one with
 `bunx --bun shadcn@latest add https://www.fluidfunctionalism.com/r/base/<name>.json --diff`.
-Fonts are self-hosted from `@fontsource-variable/*`: Bricolage Grotesque (display),
-Hanken Grotesk (text) and Martian Mono (terminal fragments and code).
+Fonts are vendored locally in `public/fonts`: Geist for interface and prose,
+Geist Mono for terminal fragments and code. The SIL Open Font License is included
+beside the font files.
 
 From the repository root:
 
