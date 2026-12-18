@@ -160,32 +160,40 @@ test("sparse sizing delivers a result while the traversal is still idle", async 
   if (process.platform !== "linux" && process.platform !== "darwin") return;
   mkdirSync(dir("node_modules"));
   writeFileSync(dir("node_modules", "file"), "hello");
-  let resolveSize!: () => void;
-  const delivered = new Promise<void>((resolve) => {
+  let resolveSize!: (entry: ScanEntry) => void;
+  const delivered = new Promise<ScanEntry>((resolve) => {
     resolveSize = resolve;
   });
   const sizer = new ProgressiveSizer({ onEntrySized: resolveSize });
-  sizer.add({
-    path: dir("node_modules"),
-    name: "node_modules",
-    entryType: "directory",
-    isSymlink: false,
-    estimatedBytes: 0,
+  // Exercise the idle flush without racing the directory worker's cold start.
+  // The file metadata and the sizer's own scheduling are still real.
+  stubDirectoryEntriesForTest(async function* () {
+    yield { name: Buffer.from("file"), type: "f" };
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    sizer.add({
+      path: dir("node_modules"),
+      name: "node_modules",
+      entryType: "directory",
+      isSymlink: false,
+      estimatedBytes: 0,
+    });
+    const sized = await Promise.race([
       delivered,
-      new Promise<void>((_, reject) => {
+      new Promise<never>((_, reject) => {
         timeout = setTimeout(
           () => reject(new Error("sparse size was buffered until walk end")),
           750,
         );
       }),
     ]);
+    expect(sized.estimatedBytes).toBe(5);
+    expect(sized.bytesKnown).toBe(true);
   } finally {
     clearTimeout(timeout);
-    await sizer.finish();
+    stubDirectoryEntriesForTest();
+    await sizer.dispose();
   }
 });
 

@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/fixtures.ts"
+    ".": "./src/fixtures.ts",
+    "./processes": "./src/processes.ts"
   },
   "scripts": {
     "transit": "exit 0",
+    "test": "bun test src",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint -c ../../.oxlintrc.json src",
     "fmt": "oxfmt src",
