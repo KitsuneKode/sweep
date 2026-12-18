@@ -187,7 +187,8 @@ describe("CLI scan/apply", () => {
     const human = runCli(["status", tmpDir, "--idle", "12h", "--no-color"]);
     expect(human.exitCode).toBe(0);
     expect(human.stdout).toContain("Nothing automatically reclaimable here.");
-    expect(human.stdout).toContain("1 guarded item(s) found");
+    expect(human.stdout).toContain("1 guarded item found");
+    expect(human.stdout).not.toContain("\x1b");
 
     const json = runCli(["status", tmpDir, "--idle", "12h", "--json"]);
     expect(json.exitCode).toBe(0);
@@ -335,7 +336,7 @@ describe("CLI scan/apply", () => {
     expect(declined.exitCode).toBe(1);
     expect(declined.stderr).toContain(tmpDir);
     expect(declined.stderr).toContain("1 dangerous");
-    expect(declined.stderr).toContain("1 dangerous item(s) will be removed:");
+    expect(declined.stderr).toContain("1 dangerous item will be removed:");
     expect(existsSync(dir("node_modules"))).toBe(true);
     expect(existsSync(dir("target"))).toBe(true);
   });
@@ -615,6 +616,59 @@ describe("CLI scan/apply", () => {
     );
   });
 
+  test("scan explains unknown Git tracking without changing the JSON plan", () => {
+    mkdirSync(dir(".git"));
+    mkdirSync(dir("node_modules"));
+    writeFileSync(dir("node_modules", "index.js"), "source");
+
+    const json = runCli(["scan", tmpDir, "--json"]);
+    expect(json.exitCode).toBe(0);
+    const plan = JSON.parse(json.stdout) as ScanPlan;
+    expect(plan.candidates[0]?.reasons).toContain("tracked-status-unknown");
+    expect(plan.selectedCandidateIds).toEqual([]);
+
+    for (const flags of [[], ["--verbose"]]) {
+      const result = runCli(["scan", tmpDir, "--no-color", ...flags]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("Could not verify Git tracking for 1 item");
+      expect(result.stdout).toContain("enclosing .git");
+    }
+  });
+
+  test("clean explains an idle filter that excluded safe items alongside a blocked item", () => {
+    mkdirSync(dir("node_modules"));
+    mkdirSync(dir("vendor", "node_modules"), { recursive: true });
+    writeFileSync(dir("package.json"), "{}");
+    writeFileSync(dir("node_modules", "cache"), "generated");
+    const tracked = dir("vendor", "node_modules", "patch.js");
+    writeFileSync(tracked, "authored");
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
+    );
+    env.GIT_CONFIG_NOSYSTEM = "1";
+    env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
+    execFileSync("git", ["init", "-q", tmpDir], { env });
+    execFileSync("git", ["-C", tmpDir, "add", "-f", "vendor/node_modules/patch.js"], { env });
+
+    const plan = JSON.parse(runCli(["scan", tmpDir, "--json"]).stdout) as ScanPlan;
+    expect(plan.summary.riskCounts.safe).toBe(1);
+    expect(plan.summary.riskCounts.blocked).toBe(1);
+    expect(plan.selectedCandidateIds).toHaveLength(1);
+
+    const args = ["clean", tmpDir, "--yes", "--idle", "30d", "--no-color"];
+    const result = runCli(args);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("No eligible project matched --idle (30+ days)");
+    expect(result.stdout).not.toContain("only 1 blocked");
+    expect(readFileSync(tracked, "utf8")).toBe("authored");
+    expect(existsSync(dir("node_modules", "cache"))).toBe(true);
+
+    const none = runCli([...args, "--select", "none"]);
+    expect(none.exitCode).toBe(0);
+    expect(none.stdout).toContain("--select none");
+    expect(none.stdout).not.toContain("No eligible project matched");
+  });
+
   test("legacy clean does not delete dangerous custom matches without explicit opt-in", () => {
     mkdirSync(dir("custom-cache"));
 
@@ -735,4 +789,65 @@ test("schema export provides the complete protocol vocabulary without scanning",
   expect(exported.schemas.scanPlan.$id).toBeDefined();
   expect(exported.schemas.applyReport.properties.outcomes).toBeDefined();
   expect(existsSync(dir("test-config"))).toBe(false);
+});
+
+test("piped scan emits [caution], suppresses stdout spinner noise, and honors NO_COLOR", () => {
+  mkdirSync(dir("app/real-target"), { recursive: true });
+  writeFileSync(dir("app/Cargo.toml"), "[package]\n");
+  writeFileSync(dir("app/real-target/a.o"), "x".repeat(2048));
+  symlinkSync(dir("app/real-target"), dir("app/target"));
+
+  const piped = runCli(["scan", tmpDir], { NO_COLOR: "1" });
+  expect(piped.exitCode).toBe(0);
+  expect(piped.stdout).not.toContain("\x1b");
+  expect(piped.stdout).not.toContain("sweep: Scanning");
+  expect(piped.stdout).toContain("[caution]");
+  expect(piped.stdout).not.toContain("[warning]");
+  expect(piped.stdout).not.toContain("[warn]");
+});
+
+test("piped doctor emits plain text with explicit status words while doctor --json keeps exact schema", () => {
+  mkdirSync(dir("project"), { recursive: true });
+  writeFileSync(dir("project/.sweeprc"), "{ invalid json\n");
+
+  const plain = runCli(["doctor", dir("project")], { NO_COLOR: "1" });
+  expect(plain.exitCode).toBe(5);
+  expect(plain.stdout).not.toContain("\x1b");
+  expect(plain.stdout).toContain("sweep doctor:");
+  expect(plain.stdout).toContain("warn  config");
+
+  const jsonRes = runCli(["doctor", dir("project"), "--json"]);
+  expect(jsonRes.exitCode).toBe(5);
+  const doc = JSON.parse(jsonRes.stdout) as {
+    protocolVersion: string;
+    targetDir: string;
+    hasWarnings: boolean;
+    checks: Array<{
+      name: string;
+      status: string;
+      detail: string;
+      reasonKind?: string;
+      reason?: string;
+    }>;
+  };
+  expect(doc.protocolVersion).toBe("1");
+  expect(doc.hasWarnings).toBe(true);
+  const cfgCheck = doc.checks.find((c) => c.name === "config");
+  expect(cfgCheck?.status).toBe("warn");
+  expect(cfgCheck?.reasonKind).toBe("config_invalid");
+  expect(cfgCheck?.reason).toBeTruthy();
+});
+
+test("--help groups options and uses American spelling for Colors", () => {
+  const rootHelp = runCli(["--help"], { NO_COLOR: "1" });
+  expect(rootHelp.exitCode).toBe(0);
+  expect(rootHelp.stdout).not.toContain("\x1b");
+  expect(rootHelp.stdout).toContain("SELECTION & FILTERS:");
+  expect(rootHelp.stdout).toContain("SAFETY & MODE:");
+  expect(rootHelp.stdout).toContain("OUTPUT & DISPLAY:");
+
+  const uiHelp = runCli(["ui", "--help"], { NO_COLOR: "1" });
+  expect(uiHelp.exitCode).toBe(0);
+  expect(uiHelp.stdout).toContain("Colors:");
+  expect(uiHelp.stdout).not.toContain("Colours:");
 });

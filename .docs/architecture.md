@@ -159,6 +159,18 @@ found artifacts. A failed generation stays incomplete after its error is
 dismissed; apply and plan export require successful finalization. A completed
 scan with skipped directories remains usable and is explicitly labeled partial.
 
+Interactive apply confirmation is bound to one immutable review epoch. Opening the
+dialog clones the exact ordered candidate IDs, candidate metadata, canonical
+target identity, risk totals, selection/apply policy, mode, backend and scan
+generation into the apply request. A later rescan or generation change, queue or
+configuration edit, folder switch, scope/risk mutation, backend flip, or
+candidate identity replacement closes the confirmation; `y` validates the epoch
+again immediately before execution. The `t` trash and size-ceiling controls are
+valid only because they are explicit amendments inside the visible dialog. UI
+scan state owns cloned candidate rows, so a caller retaining and mutating the
+original `ScanPlan` cannot widen or redirect consent. Blocked rows never enter
+that request and are disclosed as protected in the confirmation.
+
 Rust discovery uses a fixed LIFO/steal worker pool (at most eight threads).
 Sizing uses one shared eight-thread Rayon pool across candidates and nested
 subdirectories. Its external dispatcher admits at most 32 candidate jobs,
@@ -297,10 +309,14 @@ Both engines re-validate before deleting:
   check and payload serialization, immediately before the spawn, apply
   re-reads the engine and compares the SHA-256 with the bound one
   (metadata alone cannot prove unchanged bytes on filesystems with coarse
-  timestamps), then spawns the real path. Right after the spawn, before any
-  plan is written, the path is re-checked (metadata only) and on Linux the
-  child's `/proc/<pid>/exe` must be the same file, else the child is killed.
-  Any mismatch refuses with `engine_unavailable`, nothing removed, journal
+  timestamps), then spawns the real path. Controlled apply engines write a
+  one-line post-exec handshake before reading the plan; the host writes no
+  protected input until that line arrives. After it does, the path is
+  re-checked (metadata only) and on Linux the child's `/proc/<pid>/exe` must
+  be the same file, else the child is killed. The handshake is what makes the
+  image check race-free: fork/vfork can otherwise expose the parent image or
+  an unavailable process image for a scheduler-dependent interval. Any
+  mismatch refuses with `engine_unavailable`, nothing removed, journal
   unattempted. macOS and Windows have no process-image check, so there the
   remaining window is the spawn call itself (Windows also refuses to replace
   a running image). Implemented in `packages/core/src/engine-identity.ts`.

@@ -152,10 +152,13 @@ export interface SweepUiInitOptions {
 export function createUiState(plan: ScanPlan, init: SweepUiInitOptions = {}): SweepUiState {
   const startUnselected = init.startUnselected ?? false;
   const selectedIds = new Set(startUnselected ? [] : plan.selectedCandidateIds);
-  const candidates = plan.candidates.slice();
+  // UI state owns its rows. ScanPlan objects are caller-owned and may be
+  // retained or mutated by tests/hosts after mounting; consent must bind the
+  // immutable reviewed epoch, never whatever those outside references become.
+  const candidates = structuredClone(plan.candidates);
   const state: SweepUiState = {
     targetDir: plan.targetDir,
-    targetIdentity: plan.targetIdentity,
+    targetIdentity: plan.targetIdentity ? structuredClone(plan.targetIdentity) : undefined,
     candidates,
     // The menu lists the whole curated catalog - defaults and opt-ins - so a
     // non-default ecosystem entry is one space-press away, not a config edit.
@@ -591,7 +594,8 @@ export function upsertCandidates(state: SweepUiState, incoming: ScanCandidate[])
   const candidates = state.candidates.slice();
   const added = new Map<string, number>();
   const selectedIds = new Set(state.selectedIds);
-  for (const candidate of incoming) {
+  for (const rawCandidate of incoming) {
+    const candidate = structuredClone(rawCandidate);
     const position = positions.get(candidate.id) ?? added.get(candidate.id);
     const existing = position === undefined ? undefined : candidates[position];
     // Never let a sized update clobber a user selection decision - ids are
@@ -713,7 +717,7 @@ export function finalizeScan(state: SweepUiState, plan: ScanPlan | undefined): S
   if (!plan) return setScanning({ ...state, scanIncomplete: true }, false);
   state = {
     ...state,
-    targetIdentity: plan.targetIdentity,
+    targetIdentity: plan.targetIdentity ? structuredClone(plan.targetIdentity) : undefined,
     scanIncomplete: false,
     uniqueBytesPartial: plan.summary.uniqueBytesPartial === true,
     scanSizedCount: plan.candidates.length,
@@ -730,7 +734,7 @@ export function finalizeScan(state: SweepUiState, plan: ScanPlan | undefined): S
 
   const merged: SweepUiState = {
     ...state,
-    candidates: plan.candidates,
+    candidates: structuredClone(plan.candidates),
     selectedIds,
     scannedDirs: plan.summary.scannedDirs > 0 ? plan.summary.scannedDirs : state.scannedDirs,
   };

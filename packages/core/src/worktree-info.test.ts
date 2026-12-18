@@ -58,6 +58,12 @@ function isolatedGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// Creating multiple worktrees or pushing to a local remote can spend Bun's
+// default 5 s on Git setup alone on macOS. Keep the scan deadlines unchanged.
+function testGitFixture(name: string, run: () => Promise<void>): void {
+  test(name, run, 20_000);
+}
+
 function git(cwd: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", cwd, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -206,7 +212,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     expect(await cached.forProject(done)).toEqual({ of: repo, branch: "done" });
   });
 
-  test("upstream_gone is evaluated before merge classification for both unmerged and merged branches", async () => {
+  testGitFixture("upstream_gone is evaluated before merge classification", async () => {
     const remote = join(root, "remote.git");
     git(root, "init", "-q", "--bare", remote);
     configureTestRepo(remote);
@@ -352,7 +358,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     });
   });
 
-  test("cleanliness rejects modified, racily-clean, staged, untracked, submodule, index-flag, and in-progress states, while honoring .gitignore", async () => {
+  testGitFixture("cleanliness rejects modified and racy trees but honors ignores", async () => {
     commit(repo, ".gitignore", "node_modules/\n*.log\n");
 
     const cleanWithIgnored = join(root, "clean-ignored");
@@ -921,7 +927,7 @@ describe.skipIf(!hasGit)("worktree info", () => {
     });
   });
 
-  test("EOL conversions (autocrlf, core.eol, text, eol) allow settled stat-matching merged worktrees while rejecting edits, racily-clean, filter, and working-tree-encoding", async () => {
+  testGitFixture("EOL conversions allow only settled, clean worktrees", async () => {
     // 1. CRLF checkout with core.autocrlf=true:
     //    - settled, non-racy, stat-matching merged tree -> merged
     //    - same tree with one modified file -> unknown
