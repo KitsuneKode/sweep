@@ -35,6 +35,8 @@ import { NATIVE_PLATFORMS, type NativePlatform } from "@kitsunekode/sweep-core/n
 import { releasePolicy, type PreState } from "../apps/cli/scripts/release-policy.js";
 import { requirePublicationCi } from "../apps/cli/scripts/release-ci.js";
 import { assertNativeBinary } from "../packages/engine-native/scripts/binary-format.js";
+import { readPackedTarball } from "../apps/cli/scripts/bundle-contract.js";
+import { assertNativePayload } from "../apps/cli/scripts/release-privacy.js";
 import { assertPublishable } from "../apps/cli/scripts/prepack.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -519,6 +521,7 @@ async function executePublishFlow(context: {
       const dir = join(repoRoot, "native-packages", platform.id);
       const binPath = join(dir, "bin", platform.binaryName);
       if (existsSync(binPath)) {
+        assertNativePayload(dir, platform.binaryName);
         assertNativeBinary(binPath, platform);
         // Actions artifacts drop file modes: 0.5.0's engines were published
         // 0644, failed to spawn with EACCES, and every install quietly fell
@@ -615,10 +618,8 @@ async function executePublishFlow(context: {
       const tarball = readdirSync(packDir).find((file) => file.endsWith(".tgz"));
       if (!tarball) throw new Error("npm pack produced no tarball");
       const tarballPath = join(packDir, tarball);
-      run("tar", ["-xzf", tarballPath, "-C", packDir, "package/package.json"], { cwd: repoRoot });
-      const manifest = JSON.parse(
-        readFileSync(join(packDir, "package", "package.json"), "utf8"),
-      ) as Record<string, unknown>;
+      const { manifest } = readPackedTarball(tarballPath);
+      if (!manifest) throw new Error("Missing packed CLI manifest");
       if (manifest.name !== CLI_NAME || manifest.version !== version)
         throw new Error(`Packed manifest is not ${CLI_NAME}@${version}`);
       if (manifest.gitHead !== headSha)

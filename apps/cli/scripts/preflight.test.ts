@@ -20,6 +20,7 @@ test(
       "preflight.ts",
       "release-policy.ts",
       "bundle-contract.ts",
+      "release-privacy.ts",
       "prepack.ts",
       "atomic-write.ts",
     ])
@@ -72,6 +73,7 @@ test(
       "preflight.ts",
       "release-policy.ts",
       "bundle-contract.ts",
+      "release-privacy.ts",
       "prepack.ts",
       "postpack.ts",
       "atomic-write.ts",
@@ -147,6 +149,7 @@ test(
       "preflight.ts",
       "release-policy.ts",
       "bundle-contract.ts",
+      "release-privacy.ts",
       "prepack.ts",
       "postpack.ts",
       "atomic-write.ts",
