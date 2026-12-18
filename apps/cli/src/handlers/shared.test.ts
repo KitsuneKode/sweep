@@ -663,3 +663,66 @@ test("formatConfirmPlanPrompt includes target, symlink resolution, and live-veri
   expect(trashPrompt).toContain(target);
   expect(trashPrompt).toContain("· 1 dangerous");
 });
+
+test("formatConfirmPlanPrompt counts blocked items separately from dangerous items", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sweep-confirm-blocked-prompt-"));
+  roots.push(root);
+  const target = join(root, "proj");
+  mkdirSync(join(target, "node_modules"), { recursive: true });
+  mkdirSync(join(target, "target"), { recursive: true });
+  mkdirSync(join(target, ".git"), { recursive: true });
+  writeFileSync(join(target, "node_modules", "a.js"), "x".repeat(1024));
+  writeFileSync(join(target, "target", "keep.txt"), "y".repeat(2048));
+
+  const { plan } = await scanToPlan(target, DEFAULT_CONFIG, {
+    selectionPolicy: { mode: "all", includeDangerous: true },
+  });
+
+  const blockedCandidate: ScanCandidate = {
+    id: "cand_blocked_git",
+    path: join(target, ".git"),
+    name: ".git",
+    kind: "custom",
+    estimatedBytes: 512,
+    isSymlink: false,
+    entryType: "directory",
+    riskTier: "blocked",
+    reasons: ["protected-vcs-path"],
+    selectedByDefault: false,
+  };
+  const trackedBlockedCandidate: ScanCandidate = {
+    ...plan.candidates.find((c) => c.name === "node_modules")!,
+    riskTier: "blocked",
+    reasons: ["default-pattern", "git-tracked"],
+    selectedByDefault: false,
+  };
+  const dangerousCandidate = plan.candidates.find((c) => c.name === "target")!;
+
+  const mixedPlan: ScanPlan = {
+    ...plan,
+    candidates: [dangerousCandidate, blockedCandidate, trackedBlockedCandidate],
+    selectedCandidateIds: [dangerousCandidate.id, blockedCandidate.id, trackedBlockedCandidate.id],
+  };
+
+  const errSpy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    assertDangerousConsent(mixedPlan, {});
+    expect(errSpy).toHaveBeenCalledWith("1 dangerous item(s) will be removed:");
+  } finally {
+    errSpy.mockRestore();
+  }
+
+  const mixedPrompt = await formatConfirmPlanPrompt(mixedPlan, { mode: "plan" });
+  expect(mixedPrompt).toContain("· 1 dangerous, 2 blocked (will be refused)");
+
+  const blockedOnlyPrompt = await formatConfirmPlanPrompt(
+    {
+      ...mixedPlan,
+      candidates: [blockedCandidate],
+      selectedCandidateIds: [blockedCandidate.id],
+    },
+    { mode: "plan" },
+  );
+  expect(blockedOnlyPrompt).toContain("· 1 blocked (will be refused)");
+  expect(blockedOnlyPrompt).not.toContain("dangerous");
+});

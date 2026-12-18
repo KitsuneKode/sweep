@@ -42,11 +42,16 @@ sweep scan . --json-stream
 
 Each stdout line is one JSON event. Human errors are written separately.
 The scan starts with `scan_started`, then emits `scan_progress`, `candidate_found`
-and `candidate_updated`. Before `scan_completed`, Sweep emits final
-`candidate_updated` events carrying post-enrichment risk tiers and metadata
-(git-tracked blocking, tool-home and marker checks, workspace stubs, project
-activity, and linked worktree state) so the final candidate state matches
-`sweep scan --json`. A successful scan ends with `scan_completed`.
+and `candidate_updated`. Risk tiers, reasons, and `selectedByDefault` on
+`candidate_found` (and pre-completion size updates) are provisional and can
+still escalate to `blocked` or `dangerous` during post-scan enrichment. Before
+`scan_completed`, Sweep emits final `candidate_updated` events carrying
+post-enrichment risk tiers and metadata (git-tracked blocking, tool-home and
+marker checks, workspace stubs, project activity, and linked worktree state),
+and `scan_completed.summary` includes the final `selectedCount` and
+`selectedCandidateIds`. Only each candidate's final values and `scan_completed`
+at the end of the stream count — together they match `sweep scan --json`,
+including under `--idle`, `--select`, and `--include-dangerous`.
 
 A consumer should:
 

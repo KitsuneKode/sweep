@@ -127,6 +127,8 @@ export async function handleScan(
           // Sparse - same convention as ScanPlan.summary.skippedDirs.
           ...(result.skippedDirs > 0 ? { skippedDirs: result.skippedDirs } : {}),
           exact: plan.summary.exact,
+          selectedCount: plan.summary.selectedCount,
+          selectedCandidateIds: plan.selectedCandidateIds,
           // Wall time for the whole scan call - engine comparison without
           // instrumenting the consumer.
           elapsedMs: Math.round(performance.now() - scanStartedAt),

@@ -8,6 +8,7 @@ import {
   loadPlan,
   validateApplyReport,
   validatePlan,
+  validateScanEvent,
 } from "@kitsunekode/sweep-core/plan";
 
 function validPlan(): ScanPlan {
@@ -217,3 +218,40 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test("validateScanEvent validates optional selection fields on scan_completed", () => {
+  const valid = validateScanEvent({
+    type: "scan_completed",
+    summary: {
+      candidateCount: 2,
+      estimatedTotalBytes: 100,
+      scannedDirs: 3,
+      selectedCount: 1,
+      selectedCandidateIds: ["cand_1"],
+    },
+  });
+  expect(valid.type).toBe("scan_completed");
+  if (valid.type === "scan_completed") {
+    expect(valid.summary.selectedCount).toBe(1);
+    expect(valid.summary.selectedCandidateIds).toEqual(["cand_1"]);
+  }
+
+  for (const badSummary of [
+    { candidateCount: 1, estimatedTotalBytes: 0, scannedDirs: 1, selectedCount: -1 },
+    { candidateCount: 1, estimatedTotalBytes: 0, scannedDirs: 1, selectedCandidateIds: "cand_1" },
+    { candidateCount: 1, estimatedTotalBytes: 0, scannedDirs: 1, selectedCandidateIds: [42] },
+    {
+      candidateCount: 1,
+      estimatedTotalBytes: 0,
+      scannedDirs: 1,
+      selectedCandidateIds: ["x".repeat(1025)],
+    },
+  ]) {
+    expect(() =>
+      validateScanEvent({
+        type: "scan_completed",
+        summary: badSummary,
+      }),
+    ).toThrow(PlanValidationError);
+  }
+});
