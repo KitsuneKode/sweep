@@ -319,8 +319,12 @@ export function ensureScopedTagAtPublishedCommit(options: {
  * interrupt, and npm refuses to republish a version. Without this a retry dies
  * on the first package that already made it, stranding the release half done.
  */
-function alreadyPublished(name: string, version: string): boolean {
-  const probe = npmViewStatus(`${name}@${version}`);
+export function alreadyPublished(
+  name: string,
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const probe = npmViewStatus(`${name}@${version}`, env);
   if (probe.status === "error") {
     throw new Error(`Failed to query npm registry for ${name}@${version}: ${probe.error}`);
   }
@@ -468,6 +472,7 @@ export interface PublishReleaseRunOptions {
   skipNative?: boolean;
   requiresNative?: boolean;
   version?: string;
+  headSha?: string;
   preState?: PreState;
   nativePlatforms?: readonly NativePlatform[];
   isAlreadyPublished?: (name: string, version: string) => boolean;
@@ -690,8 +695,18 @@ export async function runPublishRelease(
       gitTag: policy.gitTag,
       mainRef: "origin/main",
     });
+    const headSha = options.headSha ?? gitOptional(repoRoot, ["rev-parse", "HEAD"]);
     if (tagResult.action === "create") {
-      log(`🦋  New tag:  ${policy.gitTag}`);
+      // Only emit Changesets' `New tag:` line when the recovered tag points at the
+      // checked-out HEAD; otherwise changesets/action treats the run as freshly
+      // published (`changesetsPublished=true`) and trips reconcile-release.ts.
+      if (headSha !== null && tagResult.targetCommit === headSha) {
+        log(`🦋  New tag:  ${policy.gitTag}`);
+      } else {
+        log(
+          `Recovered missing tag ${policy.gitTag} at published commit ${tagResult.targetCommit} (HEAD is ${headSha ?? "unknown"}).`,
+        );
+      }
     }
     log(`All packages for ${version} are already published on npm; nothing to publish.`);
     return {
