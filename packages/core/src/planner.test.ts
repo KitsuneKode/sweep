@@ -14,6 +14,7 @@ import { clean } from "./cleaner.js";
 import { readFilesystemIdentity } from "./filesystem-identity.js";
 import type { ScanEntry, ScanResult } from "@kitsunekode/sweep-protocol";
 import {
+  applyPlanInsights,
   buildPlan,
   compileSelectedCandidateIds,
   revalidateCandidates,
@@ -396,5 +397,67 @@ describe("revalidateCandidates canonical spelling", () => {
 
     expect(ready).toHaveLength(1);
     expect(failedPaths).toHaveLength(0);
+  });
+});
+
+describe("applyPlanInsights project activity trust boundaries", () => {
+  test("never trusts stale or forged projectRoot/projectActiveMs unless skipProjectActivity is set and valid", async () => {
+    const project = dir("app");
+    mkdirSync(join(project, "node_modules"), { recursive: true });
+    writeFileSync(join(project, "package.json"), "{}");
+
+    const basePlan = await buildPlan(tmpDir, {
+      entries: [
+        {
+          path: join(project, "node_modules"),
+          name: "node_modules",
+          estimatedBytes: 10,
+          isSymlink: false,
+          entryType: "directory",
+        },
+      ],
+      estimatedTotalBytes: 10,
+      scannedDirs: 2,
+      skippedDirs: 0,
+      exact: false,
+    });
+
+    // Forged stale fields on a loaded plan (skipProjectActivity omitted) must be recomputed.
+    const first = basePlan.candidates[0]!;
+    const forged = {
+      ...basePlan,
+      candidates: [{ ...first, projectRoot: "/forged/root", projectActiveMs: 1 }],
+    };
+    const recomputed = await applyPlanInsights(forged);
+    expect(recomputed.candidates[0]?.projectRoot).toBe(project);
+    expect(recomputed.candidates[0]?.projectActiveMs).not.toBe(1);
+
+    for (const projectRoot of [dir("sibling"), "relative", first.path]) {
+      const outside = { ...basePlan, candidates: [{ ...first, projectRoot, projectActiveMs: 1 }] };
+      const verified = await applyPlanInsights(outside, { skipProjectActivity: true });
+      expect(verified.candidates[0]?.projectRoot).toBe(project);
+      expect(verified.candidates[0]?.projectActiveMs).not.toBe(1);
+    }
+
+    // Even with skipProjectActivity: true, missing projectRoot fails closed to JS recomputation.
+    const { projectRoot: _r, projectActiveMs: _a, ...stripped } = first;
+    const incomplete = {
+      ...basePlan,
+      candidates: [stripped],
+    };
+    const fallback = await applyPlanInsights(incomplete, { skipProjectActivity: true });
+    expect(fallback.candidates[0]?.projectRoot).toBe(project);
+    expect(fallback.candidates[0]?.projectActiveMs).toBeGreaterThan(0);
+
+    // With skipProjectActivity: true and malformed projectActiveMs, also fails closed.
+    const malformedActive = {
+      ...basePlan,
+      candidates: [{ ...first, projectRoot: project, projectActiveMs: -5 }],
+    };
+    const fallbackMalformed = await applyPlanInsights(malformedActive, {
+      skipProjectActivity: true,
+    });
+    expect(fallbackMalformed.candidates[0]?.projectRoot).toBe(project);
+    expect(fallbackMalformed.candidates[0]?.projectActiveMs).toBeGreaterThan(0);
   });
 });

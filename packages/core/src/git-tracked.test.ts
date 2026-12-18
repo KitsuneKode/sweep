@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -24,13 +24,19 @@ import {
   gitEnv,
   gitSafeArgs,
   gitTrackedPaths,
+  gitTrackedPathsAsync,
   gitTrackedPathsViaEngine,
+  gitTrackedPathsViaEngineAsync,
   gitTrackedPathsViaGit,
+  gitTrackedPathsViaGitAsync,
   normalizeWinCanonical,
   sameRepoRoot,
   scanCandidateForDotGit,
 } from "./git-tracked.js";
+import { DEFAULT_CONFIG } from "./config.js";
+import { scanToPlan } from "./engine.js";
 import { isRustEngineAvailable } from "./rust-engine.js";
+import { getScanNestedGitHints, scan } from "./scanner.js";
 
 // Fake engines in this file are `#!` scripts, which need the development opt-in.
 const previousScriptEngineOptIn = process.env.SWEEP_ALLOW_SCRIPT_ENGINE;
@@ -173,13 +179,17 @@ for (const impl of IMPLEMENTATIONS) {
       expectDistOnly();
     });
 
-    test("a linked worktree reads its own index", () => {
+    test("a linked worktree reads its own index", async () => {
       commitDist();
       const tree = join(root, "..", `${root.split(/[\\/]/).pop()}-wt`);
       git("worktree", "add", "-q", tree);
       try {
         write(`../${tree.split(/[\\/]/).pop()}/node_modules/x.js`);
         expectDistOnly(tree);
+        if (impl.name === "git") {
+          const paths = [join(tree, "dist"), join(tree, "node_modules")];
+          expect(await gitTrackedPathsViaGitAsync(paths)).toEqual(gitTrackedPathsViaGit(paths));
+        }
       } finally {
         rmSync(tree, { recursive: true, force: true });
       }
@@ -1108,6 +1118,209 @@ describe.skipIf(!hasGit)("round 5 & round 6 git-tracked invariants (both engines
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
       rmSync(altWorktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "async Git never lists an unverified repository",
+    async () => {
+      const bin = join(root, "bin");
+      const marker = join(bin, "git.listed");
+      write("dist/output.js");
+      write(
+        "bin/git",
+        `#!/bin/sh
+case " $* " in
+  *" rev-parse "*) exit 1 ;;
+  *" ls-files "*) touch "$0.listed"; exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const saved = process.env.PATH;
+      try {
+        process.env.PATH = `${bin}${delimiter}${saved}`;
+        const dir = join(root, "dist");
+        const result = await gitTrackedPathsViaGitAsync([dir]);
+        expect(result.unknown.has(dir)).toBe(true);
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        if (saved === undefined) delete process.env.PATH;
+        else process.env.PATH = saved;
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "async Git binds the listing to the verified directory and discards incomplete evidence",
+    async () => {
+      const bin = join(root, "bin");
+      const dir = join(root, "dist");
+      write("dist/output.js");
+      write(
+        "bin/git",
+        `#!/bin/sh
+root=$(dirname "$(dirname "$0")")
+case " $* " in
+  *" rev-parse "*) printf '%s\\n' "$root" "$root/.git" ;;
+  *" --git-dir=$root/.git "*" ls-files "*)
+    if test -f "$0.swap"; then
+      mv "$root/.git" "$root/previous-git" && mkdir "$root/.git" || exit 1
+    fi
+    cat "$0.output" ;;
+  *) exit 1 ;;
+esac
+`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const saved = process.env.PATH;
+      try {
+        process.env.PATH = `${bin}${delimiter}${saved}`;
+        const output = join(bin, "git.output");
+        const listing = "source/é.js\0".repeat(24000) + "dist/output.js\0";
+        writeFileSync(output, listing);
+        expect((await gitTrackedPathsViaGitAsync([dir])).tracked.has(dir)).toBe(true);
+        for (const tail of [
+          Buffer.from("partial"),
+          Buffer.from([0xff, 0]),
+          Buffer.from([0xc3]),
+          Buffer.from("x".repeat(65537) + "\0"),
+        ]) {
+          writeFileSync(output, Buffer.concat([Buffer.from("dist/output.js\0"), tail]));
+          const result = await gitTrackedPathsViaGitAsync([dir]);
+          expect(result.tracked.size).toBe(0);
+          expect(result.unknown.has(dir)).toBe(true);
+        }
+        writeFileSync(output, "");
+        writeFileSync(join(bin, "git.swap"), "");
+        expect((await gitTrackedPathsViaGitAsync([dir])).unknown.has(dir)).toBe(true);
+        expect(existsSync(join(root, "previous-git"))).toBe(true);
+      } finally {
+        if (saved === undefined) delete process.env.PATH;
+        else process.env.PATH = saved;
+      }
+    },
+  );
+
+  test("streamed matches honor case and Unicode folding independently", async () => {
+    write("café/output.js");
+    expect(git("add", "-f", "café/output.js").status).toBe(0);
+    const candidates = ["CAFÉ", "cafe\u0301", "CAFE\u0301"].map((name) => join(root, name));
+    for (const ignoreCase of ["true", "false"]) {
+      for (const precompose of ["true", "false"]) {
+        expect(git("config", "core.ignorecase", ignoreCase).status).toBe(0);
+        expect(git("config", "core.precomposeunicode", precompose).status).toBe(0);
+        expect(await gitTrackedPathsViaGitAsync(candidates)).toEqual(
+          gitTrackedPathsViaGit(candidates),
+        );
+      }
+    }
+  });
+
+  test("async multi-repo queries and scan nested-.git hints preserve parity and catch gitignored nested repos", async () => {
+    const multi = mkdtempSync(join(tmpdir(), "sweep-multi-repo-"));
+    try {
+      const candidates: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        mkdirSync(repo, { recursive: true });
+        const runGit = (...args: string[]) =>
+          execFileSync("git", ["-C", repo, ...args], { env: isolatedGitEnv() });
+        runGit("init", "-q");
+        writeFileSync(join(repo, ".gitignore"), "node_modules\ntarget\n");
+        writeFileSync(join(repo, "package.json"), "{}\n");
+        writeFileSync(join(repo, "Cargo.toml"), '[package]\nname="x"\nversion="0.1.0"\n');
+        const dist = join(repo, ".turbo");
+        const nm = join(repo, "node_modules");
+        const target = join(repo, "target");
+        mkdirSync(join(dist), { recursive: true });
+        mkdirSync(join(nm, "pkg"), { recursive: true });
+        mkdirSync(join(target), { recursive: true });
+        writeFileSync(join(dist, "tracked.js"), "1\n");
+        writeFileSync(join(nm, "pkg", "index.js"), "1\n");
+        writeFileSync(join(target, "out.bin"), "1\n");
+        if (i % 2 === 0) {
+          mkdirSync(join(nm, "nested-repo", ".git"), { recursive: true });
+        }
+        runGit("add", ".gitignore", "package.json", "Cargo.toml");
+        runGit("add", "-f", ".turbo/tracked.js");
+        runGit("-c", "commit.gpgsign=false", "commit", "-qm", "init");
+        candidates.push(dist, nm, target);
+      }
+
+      const scanResult = await scan(multi, DEFAULT_CONFIG);
+      const hints = getScanNestedGitHints(scanResult);
+      expect(hints).toBeDefined();
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        expect(hints?.get(join(repo, ".turbo"))).toBe("not_found");
+        expect(hints?.get(join(repo, "target"))).toBe("not_found");
+        expect(hints?.get(join(repo, "node_modules"))).toBe(i % 2 === 0 ? "found" : "not_found");
+      }
+
+      const syncGit = gitTrackedPathsViaGit(candidates);
+      const asyncGit = await gitTrackedPathsViaGitAsync(candidates, { nestedGitHints: hints });
+      expect(asyncGit).toEqual(syncGit);
+
+      const asyncRes = await gitTrackedPathsAsync(candidates, { nestedGitHints: hints });
+      expect(asyncRes).toEqual(syncGit);
+
+      if (isRustEngineAvailable()) {
+        const asyncEngine = await gitTrackedPathsViaEngineAsync(candidates, {
+          nestedGitHints: hints,
+        });
+        expect(asyncEngine).toEqual(syncGit);
+      }
+
+      const { plan } = await scanToPlan(multi, DEFAULT_CONFIG);
+      for (let i = 0; i < 6; i++) {
+        const repo = join(multi, `repo-${i}`);
+        const byPath = new Map(plan.candidates.map((c) => [c.path, c]));
+        expect(byPath.get(join(repo, ".turbo"))?.riskTier).toBe("blocked");
+        expect(byPath.get(join(repo, "target"))?.riskTier).toBe("safe");
+        const nmCand = byPath.get(join(repo, "node_modules"))!;
+        if (i % 2 === 0) {
+          expect(nmCand.riskTier).toBe("dangerous");
+          expect(nmCand.reasons).toContain("contains-git-repository");
+        } else {
+          expect(nmCand.riskTier).toBe("safe");
+        }
+      }
+    } finally {
+      rmSync(multi, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test("readGitFoldingConfig honors explicit core.ignorecase=false and falls back to platform default when absent", () => {
+    write("Dist/file.js", "tracked\n");
+    git("add", "Dist/file.js");
+    git("commit", "-qm", "uppercase dist");
+    git("config", "--unset-all", "core.ignorecase");
+    // Unset core.ignorecase on macOS/Windows defaults ignoreCase=true, on Linux defaults false.
+    const distLower = join(root, "dist");
+    mkdirSync(distLower, { recursive: true });
+    // The production query strips GIT_CONFIG_* and reads HOME and XDG directly.
+    const { HOME, XDG_CONFIG_HOME } = process.env;
+    try {
+      process.env.HOME = root;
+      process.env.XDG_CONFIG_HOME = root;
+      const unsetRes = gitTrackedPathsViaGit([distLower]);
+      if (process.platform === "darwin" || process.platform === "win32") {
+        expect(unsetRes.tracked).toEqual(new Set([distLower]));
+      } else {
+        expect(unsetRes.tracked).toEqual(new Set());
+      }
+    } finally {
+      if (HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = HOME;
+      if (XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = XDG_CONFIG_HOME;
+    }
+    git("config", "core.ignorecase", "false");
+    const explicitFalseRes = gitTrackedPathsViaGit([distLower]);
+    if (distLower !== join(root, "Dist")) {
+      expect(explicitFalseRes.tracked).toEqual(new Set());
     }
   });
 });
