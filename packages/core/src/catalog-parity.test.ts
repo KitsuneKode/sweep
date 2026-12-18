@@ -73,6 +73,8 @@ describe("JS and Rust catalogs", () => {
       "DARWIN_SYSTEM_ROOTS",
       "UNIX_PREFIX_BLOCKED_ROOTS",
       "UNIX_PREFIX_BLOCKED_EXCEPTIONS",
+      "WINDOWS_DRIVE_EXACT_ROOTS",
+      "WINDOWS_DRIVE_PREFIX_ROOTS",
     ]) {
       expect(constStrings(rustGuardrails, name)).toEqual(constStrings(tsGuardrails, name));
     }

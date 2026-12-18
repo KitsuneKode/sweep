@@ -255,8 +255,11 @@ describe("isInsideToolHome", () => {
       "D:\\bin\\x\\node_modules",
       "C:\\etc\\project\\node_modules",
       "\\\\?\\C:\\dev\\app\\node_modules",
+      "\\\\.\\C:\\dev\\app\\node_modules",
+      "//./C:/dev/app/node_modules",
       "\\\\server\\share\\dev\\app\\node_modules",
       "\\\\?\\UNC\\server\\share\\dev\\app\\node_modules",
+      "\\\\.\\UNC\\server\\share\\dev\\app\\node_modules",
       "C:\\Users\\dev\\AppData\\Local\\Temp\\t\\node_modules",
       "C:\\Users\\dev\\go\\src\\proj\\node_modules",
       "C:\\Users\\dev\\.t3\\worktrees\\x\\node_modules",
@@ -270,6 +273,9 @@ describe("isInsideToolHome", () => {
       "C:\\Windows\\System32\\target",
       "c:\\windows\\winsxs\\target",
       "\\\\?\\C:\\Windows\\System32\\target",
+      "\\\\.\\C:\\Windows\\System32\\target",
+      "//./c:/windows/system32/target",
+      "\\\\.\\D:\\Program Files\\App\\resources\\node_modules",
       "D:\\Program Files\\App\\resources\\node_modules",
       "C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules",
       "C:\\Users\\dev\\go\\pkg\\mod\\node_modules",
@@ -286,6 +292,26 @@ describe("isInsideToolHome", () => {
     expect(isInsideToolHomeFor("/run/media/u/Data/proj/node_modules", home, false, false)).toBe(
       false,
     );
+
+    for (const protectedWslPath of [
+      "/mnt/c/Windows/System32/node_modules",
+      "/mnt/C/windows/system32/node_modules",
+      "/mnt/c/Program Files/App/node_modules",
+      "/mnt/c/ProgramData/pkg/node_modules",
+      "/mnt/c/Users/../Windows/Temp/node_modules",
+      "/mnt/c/usr/lib/node_modules",
+    ]) {
+      expect(isInsideToolHomeFor(protectedWslPath, home, false, false)).toBe(true);
+    }
+    for (const safeWslPath of [
+      "/mnt/c/Users/me/Projects/app/node_modules",
+      "/mnt/c/dev/app/node_modules",
+      "/mnt/c/WindowsBackup/node_modules",
+      "/mnt/data/Windows/node_modules",
+      "/mnt/c/etc/project/node_modules",
+    ]) {
+      expect(isInsideToolHomeFor(safeWslPath, home, false, false)).toBe(false);
+    }
   });
 
   test.if(process.platform === "win32")(
@@ -308,6 +334,8 @@ describe("isInsideToolHome", () => {
       );
       expect(isInsideToolHome("C:\\Windows\\System32\\target", winHome)).toBe(true);
       expect(isInsideToolHome("\\\\?\\C:\\Windows\\System32\\target", winHome)).toBe(true);
+      expect(isInsideToolHome("\\\\.\\C:\\Windows\\System32\\target", winHome)).toBe(true);
+      expect(isInsideToolHome("//./c:/windows/system32/target", winHome)).toBe(true);
       expect(isInsideToolHome("\\\\?\\C:\\Users\\dev\\.bun\\node_modules", winHome)).toBe(true);
       expect(isInsideToolHome("C:\\Users\\dev\\scoop\\apps\\node\\node_modules", winHome)).toBe(
         true,

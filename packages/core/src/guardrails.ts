@@ -133,9 +133,34 @@ export const UNIX_PREFIX_BLOCKED_ROOTS: readonly string[] = [
 export const UNIX_PREFIX_BLOCKED_EXCEPTIONS: readonly string[] = ["/dev/shm"];
 
 /**
- * Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`, including `/`
- * variants) before lexical guardrail checks so verbatim spellings are judged
- * identically to normal Windows paths.
+ * Directories at the root of a Windows drive that are exact-match scan
+ * targets. `Windows` is also prefix-blocked: the directory itself stays in
+ * the inode set, and everything under it is refused. `Users` is exact-match
+ * only, so `C:\Users\<name>\Projects` stays scannable.
+ * Rust parity: `WINDOWS_DRIVE_EXACT_ROOTS` in `sweep-engine`.
+ */
+export const WINDOWS_DRIVE_EXACT_ROOTS: readonly string[] = [
+  "Windows",
+  "Program Files",
+  "Program Files (x86)",
+  "Users",
+  "ProgramData",
+  "usr",
+  "usr/local",
+  "etc",
+];
+
+/**
+ * Windows drive directories whose whole subtree is refused as a scan target.
+ * Rust parity: `WINDOWS_DRIVE_PREFIX_ROOTS` in `sweep-engine`.
+ */
+export const WINDOWS_DRIVE_PREFIX_ROOTS: readonly string[] = ["Windows"];
+
+/**
+ * Strip DOS device (`\\.\`) and verbatim (`\\?\`, `\\?\UNC\`) prefixes,
+ * including `/` variants, before lexical guardrail checks. `\\.\C:\Windows`
+ * and `\\?\UNC\server\share` then compare as `C:\Windows` and
+ * `\\server\share`. A no-op off Windows so a POSIX path is not rewritten.
  * Rust parity: `strip_verbatim_str` in `sweep-engine`.
  */
 export function stripWindowsVerbatimPrefix(
@@ -143,13 +168,127 @@ export function stripWindowsVerbatimPrefix(
   isWindows = process.platform === "win32",
 ): string {
   if (!isWindows) return inputPath;
-  if (/^[\\/]{2}\?[\\/]unc[\\/]/i.test(inputPath)) {
+  // `\\?\UNC\` and `\\.\UNC\` become `\\server\share` (UNC case-insensitive).
+  if (/^[\\/]{2}[?.][\\/]unc[\\/]/i.test(inputPath)) {
     return `\\\\${inputPath.slice(8)}`;
   }
-  if (/^[\\/]{2}\?[\\/]/.test(inputPath)) {
+  if (/^[\\/]{2}[?.][\\/]/.test(inputPath)) {
     return inputPath.slice(4);
   }
   return inputPath;
+}
+
+/** Collapse `.`, `..`, and repeated or trailing separators. `/` and `\` both split. */
+function collapseSeparators(path: string): string[] {
+  const segments: string[] = [];
+  for (const part of path.split(/[\\/]/)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return segments;
+}
+
+function rootParts(root: string): string[] {
+  return root.toLowerCase().split("/");
+}
+
+function segmentsStartWith(segments: readonly string[], root: string): boolean {
+  const parts = rootParts(root);
+  return parts.length <= segments.length && parts.every((part, index) => segments[index] === part);
+}
+
+function segmentsEqual(segments: readonly string[], root: string): boolean {
+  const parts = rootParts(root);
+  return parts.length === segments.length && parts.every((part, index) => segments[index] === part);
+}
+
+/**
+ * Lowercased path below a WSL drvfs mount `/mnt/<letter>`, or `null` when
+ * `segments` is not that mount. The letter is one ASCII character so
+ * `/mnt/data` and `/mnt/wsl` stay ordinary Linux paths. drvfs is
+ * case-insensitive, so the relative segments are folded.
+ */
+export function wslDriveRelativeSegments(segments: readonly string[]): string[] | null {
+  const mount = segments[0];
+  const drive = segments[1];
+  if (mount === undefined || drive === undefined) return null;
+  if (mount.toLowerCase() !== "mnt") return null;
+  if (!/^[a-z]$/i.test(drive)) return null;
+  return segments.slice(2).map((segment) => segment.toLowerCase());
+}
+
+/**
+ * True for a WSL mount of a Windows system root. `/mnt/<letter>/Windows` is
+ * the whole tree. The drive root and the other protected Windows roots are
+ * exact-match, so `/mnt/c/Users/<name>/Projects` stays scannable. Comparison
+ * is case-insensitive and accepts either slash, trailing separators, and
+ * `..` segments.
+ */
+export function isWslWindowsProtectedPath(path: string): boolean {
+  if (!path.startsWith("/") && !path.startsWith("\\")) return false;
+  const relative = wslDriveRelativeSegments(collapseSeparators(path));
+  if (!relative) return false;
+  // `/mnt/c` is two segments, so the depth rule would allow scanning the
+  // whole Windows drive. The drive root is a protected root on Windows.
+  if (relative.length === 0) return true;
+  if (WINDOWS_DRIVE_PREFIX_ROOTS.some((root) => segmentsStartWith(relative, root))) return true;
+  return WINDOWS_DRIVE_EXACT_ROOTS.some((root) => segmentsEqual(relative, root));
+}
+
+function isWindowsAbsolute(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path) || /^[\\/]{2}[^\\/?]/.test(path);
+}
+
+/**
+ * Lexical form of an absolute Windows path after device/verbatim prefixes
+ * are removed: `\` separators, `.` and `..` collapsed, no trailing separator
+ * except on a drive root (`C:\`) or UNC share (`\\server\share`).
+ */
+export function normalizeWindowsLexical(input: string): string {
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)(?:[\\/]([\s\S]*))?$/.exec(input);
+  if (unc?.[1] && unc[2]) {
+    const tail = collapseSeparators(unc[3] ?? "");
+    const head = `\\\\${unc[1]}\\${unc[2]}`;
+    return tail.length === 0 ? head : `${head}\\${tail.join("\\")}`;
+  }
+  const drive = /^([A-Za-z]:)[\\/]([\s\S]*)$/.exec(input);
+  if (drive?.[1]) {
+    const tail = collapseSeparators(drive[2] ?? "");
+    return tail.length === 0 ? `${drive[1]}\\` : `${drive[1]}\\${tail.join("\\")}`;
+  }
+  return collapseSeparators(input).join("\\");
+}
+
+/** Strip device/verbatim prefixes, then lexically normalize, for guardrail comparison. */
+export function normalizeWindowsGuardrailPath(input: string): string {
+  return normalizeWindowsLexical(stripWindowsVerbatimPrefix(input, true));
+}
+
+/**
+ * True when a Windows spelling is a protected drive root after device/verbatim
+ * normalization. UNC paths are not Windows system roots. Case-insensitive.
+ */
+export function isWindowsProtectedSpelling(input: string): boolean {
+  const normalized = normalizeWindowsGuardrailPath(input);
+  const drive = /^([a-zA-Z]:)\\(.*)$/.exec(normalized);
+  if (!drive) return false;
+  const relative = drive[2] ?? "";
+  if (relative.length === 0) return true;
+  const segments = relative.split("\\").map((segment) => segment.toLowerCase());
+  if (WINDOWS_DRIVE_PREFIX_ROOTS.some((root) => segmentsStartWith(segments, root))) return true;
+  return WINDOWS_DRIVE_EXACT_ROOTS.some((root) => segmentsEqual(segments, root));
+}
+
+function guardrailComparablePath(path: string): string {
+  const stripped = stripWindowsVerbatimPrefix(path);
+  if (process.platform === "win32" && isWindowsAbsolute(stripped)) {
+    return normalizeWindowsLexical(stripped);
+  }
+  return normalize(resolve(stripped));
 }
 
 function buildBlockedRoots(): Set<string> {
@@ -184,14 +323,10 @@ function buildBlockedRoots(): Set<string> {
     for (const drive of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
       const letter = `${drive}:\\`;
       roots.add(normalize(letter).toLowerCase());
-      roots.add(normalize(`${letter}Windows`).toLowerCase());
-      roots.add(normalize(`${letter}Program Files`).toLowerCase());
-      roots.add(normalize(`${letter}Program Files (x86)`).toLowerCase());
-      roots.add(normalize(`${letter}Users`).toLowerCase());
-      roots.add(normalize(`${letter}ProgramData`).toLowerCase());
-      roots.add(normalize(`${letter}usr\\local`).toLowerCase());
-      roots.add(normalize(`${letter}usr`).toLowerCase());
-      roots.add(normalize(`${letter}etc`).toLowerCase());
+      for (const relative of [...WINDOWS_DRIVE_EXACT_ROOTS, ...WINDOWS_DRIVE_PREFIX_ROOTS]) {
+        const winRelative = relative.split("/").join("\\");
+        roots.add(normalize(`${letter}${winRelative}`).toLowerCase());
+      }
     }
   }
 
@@ -202,7 +337,9 @@ function buildPrefixBlockedRoots(): string[] {
   if (process.platform === "win32") {
     const roots: string[] = [];
     for (const drive of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-      roots.push(normalize(`${drive}:\\Windows`));
+      for (const relative of WINDOWS_DRIVE_PREFIX_ROOTS) {
+        roots.push(normalize(`${drive}:\\${relative}`));
+      }
     }
     return roots;
   }
@@ -359,6 +496,7 @@ function assertResolvedSafe(resolved: string): void {
     BLOCKED_ROOTS.has(resolved) ||
     (CASE_FOLD_BLOCKED && BLOCKED_ROOTS_LOWER.has(resolved.toLowerCase())) ||
     isPrefixBlocked(resolved) ||
+    (process.platform === "linux" && isWslWindowsProtectedPath(resolved)) ||
     aliasesProtectedRoot(resolved) ||
     pathHasProtectedVcsSegment(resolved);
 
@@ -390,7 +528,7 @@ export function assertSafeCwd(targetPath: string): void {
     throw new GuardrailError(`Path contains null byte: ${JSON.stringify(targetPath)}`);
   }
 
-  const resolved = normalize(resolve(stripWindowsVerbatimPrefix(targetPath)));
+  const resolved = guardrailComparablePath(targetPath);
   assertResolvedSafe(resolved);
 
   // A symlinked spelling can launder a forbidden root: `x -> /` passes the
@@ -398,7 +536,7 @@ export function assertSafeCwd(targetPath: string): void {
   // path under `/` is legitimately "within root". When the target exists,
   // run the same checks on the canonical path too.
   try {
-    const canonical = normalize(stripWindowsVerbatimPrefix(realpathSync(resolved)));
+    const canonical = guardrailComparablePath(realpathSync(resolved));
     if (
       canonical !== resolved &&
       !(CASE_FOLD_BLOCKED && canonical.toLowerCase() === resolved.toLowerCase())
