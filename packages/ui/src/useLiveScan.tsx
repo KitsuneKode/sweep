@@ -227,6 +227,8 @@ export function useLiveScan({
 
   return {
     activeEngine,
+    activeEngineRef,
+    scanGenerationRef: generationRef,
     scanStartRef,
     scanDurations,
     requestRescan,

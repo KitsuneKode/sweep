@@ -159,6 +159,18 @@ found artifacts. A failed generation stays incomplete after its error is
 dismissed; apply and plan export require successful finalization. A completed
 scan with skipped directories remains usable and is explicitly labeled partial.
 
+Interactive apply confirmation is bound to one immutable review epoch. Opening the
+dialog clones the exact ordered candidate IDs, candidate metadata, canonical
+target identity, risk totals, selection/apply policy, mode, backend and scan
+generation into the apply request. A later rescan or generation change, queue or
+configuration edit, folder switch, scope/risk mutation, backend flip, or
+candidate identity replacement closes the confirmation; `y` validates the epoch
+again immediately before execution. The `t` trash and size-ceiling controls are
+valid only because they are explicit amendments inside the visible dialog. UI
+scan state owns cloned candidate rows, so a caller retaining and mutating the
+original `ScanPlan` cannot widen or redirect consent. Blocked rows never enter
+that request and are disclosed as protected in the confirmation.
+
 Rust discovery uses a fixed LIFO/steal worker pool (at most eight threads).
 Sizing uses one shared eight-thread Rayon pool across candidates and nested
 subdirectories. Its external dispatcher admits at most 32 candidate jobs,

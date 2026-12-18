@@ -91,6 +91,7 @@ async function mountWithApply(
   applyPolicy?: UiScanControl["applyPolicy"],
   fixturePlan: ScanPlan = createPlan(),
   initialView?: "projects" | "folders",
+  initiallyScanning = false,
 ) {
   const applyCalls: ApplyCall[] = [];
   const applyResolvers: ((result: UiApplyResult) => void)[] = [];
@@ -122,6 +123,22 @@ async function mountWithApply(
     if (failed) throw new Error("Injected view failure");
     return null;
   }
+  let updatePolicy!: (policy: NonNullable<UiScanControl["applyPolicy"]>) => void;
+  function ControlledApp() {
+    const [scan, setScan] = useState(control);
+    updatePolicy = (policy) => setScan({ ...control, applyPolicy: policy });
+    return (
+      <SweepApp
+        init={{ startUnselected: false }}
+        {...(initialView ? { initialView } : {})}
+        plan={fixturePlan}
+        scan={scan}
+        {...(initiallyScanning ? { initiallyScanning: true } : {})}
+        operations={operations}
+        onDone={onDone}
+      />
+    );
+  }
   const setup = await testRender(
     <UiErrorBoundary
       onError={(error) => {
@@ -130,14 +147,7 @@ async function mountWithApply(
       }}
     >
       <CrashProbe />
-      <SweepApp
-        init={{ startUnselected: false }}
-        {...(initialView ? { initialView } : {})}
-        plan={fixturePlan}
-        scan={control}
-        operations={operations}
-        onDone={onDone}
-      />
+      <ControlledApp />
     </UiErrorBoundary>,
     {
       width: 120,
@@ -168,6 +178,7 @@ async function mountWithApply(
   return {
     setup,
     failView,
+    updatePolicy,
     settle,
     openSingleConfirm,
     applyCalls,
@@ -1317,6 +1328,107 @@ describe("apply receipts survive rendering failures", () => {
       interrupted: false,
       viewError: "Injected view failure",
     });
+  });
+});
+
+describe("reviewed apply epoch invalidation", () => {
+  const completeInitialScan = async (
+    scanControl: { hooks?: Parameters<UiScanControl["start"]>[0] | undefined },
+    fixture: ScanPlan,
+    settle: () => Promise<void>,
+  ) => {
+    await act(async () => {
+      scanControl.hooks?.onDone({ scannedDirs: 3, skippedDirs: 0, plan: fixture });
+    });
+    await settle();
+  };
+
+  test("a policy-only update invalidates an open confirmation before the next key", async () => {
+    const { setup, settle, openSingleConfirm, updatePolicy, applyCalls } = await mountWithApply(
+      () => {},
+      { maxSizeGB: 5, forceLarge: false },
+    );
+    await openSingleConfirm();
+    expect(setup.captureCharFrame()).toContain("Delete 1 item");
+    await act(async () => updatePolicy({ maxSizeGB: 6, forceLarge: false }));
+    await settle();
+    expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
+    expect(setup.captureCharFrame()).toContain("review the queue again");
+    expect(applyCalls).toHaveLength(0);
+  });
+
+  test("a live queue mutation after review revokes the queued confirmation", async () => {
+    const fixture = createPlan();
+    const { setup, settle, scanControl, applyCalls } = await mountWithApply(
+      () => {},
+      undefined,
+      fixture,
+      undefined,
+      true,
+    );
+    await completeInitialScan(scanControl, fixture, settle);
+
+    await act(async () => {
+      setup.mockInput.pressKey("[13;5u");
+      await setup.flush();
+    });
+    await settle();
+    expect(setup.captureCharFrame()).toContain("Delete 1 item");
+
+    await act(async () => {
+      scanControl.hooks?.onBatch([
+        {
+          id: "late_cache",
+          path: "/tmp/sweep-ui/.cache",
+          name: ".cache",
+          kind: "custom",
+          estimatedBytes: 2048,
+          isSymlink: false,
+          entryType: "directory",
+          riskTier: "safe",
+          reasons: ["late-scan-row"],
+          selectedByDefault: true,
+        },
+      ]);
+    });
+    await settle();
+
+    expect(applyCalls).toHaveLength(0);
+    expect(setup.captureCharFrame()).toContain("review the queue again");
+    expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
+  });
+
+  test("a candidate identity replacement after review revokes the single-item confirmation", async () => {
+    const fixture = createPlan();
+    const { setup, settle, scanControl, applyCalls } = await mountWithApply(
+      () => {},
+      undefined,
+      fixture,
+      undefined,
+      true,
+    );
+    await completeInitialScan(scanControl, fixture, settle);
+
+    await act(async () => {
+      setup.mockInput.pressKey("x");
+      await setup.flush();
+    });
+    await settle();
+
+    await act(async () => {
+      scanControl.hooks?.onBatch([
+        {
+          ...fixture.candidates[0]!,
+          path: "/tmp/sweep-ui/replaced-node_modules",
+          estimatedBytes: 999_999,
+        },
+      ]);
+    });
+    await settle();
+
+    expect(applyCalls).toHaveLength(0);
+    expect(setup.captureCharFrame()).toContain("review the queue again");
+    expect(setup.captureCharFrame()).not.toContain("Delete 1 item");
   });
 });
 

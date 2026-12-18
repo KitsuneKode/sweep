@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ScanCandidate, ScanPlan } from "@kitsunekode/sweep-protocol";
-import { captureReviewedApply } from "./reviewed-apply.js";
+import {
+  amendReviewedApplyMode,
+  captureReviewedApply,
+  captureReviewedApplyBinding,
+  validateReviewedApplyBinding,
+  type ReviewedApplyContext,
+} from "./reviewed-apply.js";
 import { createUiState } from "./state.js";
 
 function candidate(id: string, riskTier: ScanCandidate["riskTier"]): ScanCandidate {
@@ -57,5 +63,127 @@ describe("captureReviewedApply", () => {
     expect(() => captureReviewedApply(source, createUiState(source), ["safe", "blocked"])).toThrow(
       /review the queue again/,
     );
+  });
+
+  test("refuses duplicate ids instead of collapsing the reviewed order", () => {
+    const source = plan();
+    expect(() => captureReviewedApply(source, createUiState(source), ["safe", "safe"])).toThrow(
+      /review the queue again/,
+    );
+  });
+});
+
+function reviewContext(overrides: Partial<ReviewedApplyContext> = {}): ReviewedApplyContext {
+  return {
+    scanGeneration: 7,
+    engine: "rust",
+    applyPolicy: { maxSizeGB: 5, forceLarge: false },
+    dryRun: false,
+    trash: false,
+    overrideSizeLimit: false,
+    ...overrides,
+  };
+}
+
+function boundReview() {
+  const source = plan();
+  const state = createUiState(source);
+  state.selectedIds = new Set(["safe", "caution"]);
+  const context = reviewContext();
+  const binding = captureReviewedApplyBinding(source, state, ["safe", "caution"], context);
+  return { source, state, context, binding };
+}
+
+describe("reviewed apply binding", () => {
+  test("validates the unchanged reviewed epoch", () => {
+    const { state, context, binding } = boundReview();
+    expect(validateReviewedApplyBinding(binding, state, context)).toBeUndefined();
+    expect(binding.plan.selectedCandidateIds).toEqual(["safe", "caution"]);
+    expect(binding.plan.targetDir).toBe("/work");
+    expect(binding.engine).toBe("rust");
+    expect(binding.scanGeneration).toBe(7);
+  });
+
+  test("caller-owned plan mutation neither rewrites nor revokes the owned review", () => {
+    const { source, state, context, binding } = boundReview();
+    source.candidates[0]!.path = "/unreviewed";
+    source.candidates[0]!.riskTier = "dangerous";
+    source.selectionPolicy.mode = "all";
+    expect(validateReviewedApplyBinding(binding, state, context)).toBeUndefined();
+    expect(binding.plan.candidates[0]!.path).toBe("/work/safe");
+    expect(binding.plan.candidates[0]!.riskTier).toBe("safe");
+    expect(binding.plan.selectionPolicy.mode).toBe("default");
+  });
+
+  test.each([
+    [
+      "a queue mutation",
+      (state: ReturnType<typeof createUiState>) => {
+        state.selectedIds.delete("caution");
+      },
+    ],
+    [
+      "a candidate identity mutation",
+      (state: ReturnType<typeof createUiState>) => {
+        state.candidates[0]!.path = "/work/replaced";
+      },
+    ],
+    [
+      "a config mutation",
+      (state: ReturnType<typeof createUiState>) => {
+        state.disabledPatterns.add("node_modules");
+      },
+    ],
+    [
+      "a scope change",
+      (state: ReturnType<typeof createUiState>) => {
+        state.scopeFilter = "apps/web";
+      },
+    ],
+    [
+      "a risk filter change",
+      (state: ReturnType<typeof createUiState>) => {
+        state.riskFilter = "dangerous";
+      },
+    ],
+    [
+      "a target change",
+      (state: ReturnType<typeof createUiState>) => {
+        state.targetDir = "/elsewhere";
+      },
+    ],
+  ])("invalidates after %s", (_name, mutate) => {
+    const { state, context, binding } = boundReview();
+    mutate(state);
+    expect(validateReviewedApplyBinding(binding, state, context)).toMatch(
+      /scan, queue, target, or review context changed/,
+    );
+  });
+
+  test.each([
+    ["scan generation", reviewContext({ scanGeneration: 8 })],
+    ["engine", reviewContext({ engine: "js" })],
+    ["apply policy", reviewContext({ applyPolicy: { maxSizeGB: 6, forceLarge: false } })],
+    ["dry-run mode", reviewContext({ dryRun: true })],
+  ])("invalidates when the %s changes", (_name, changedContext) => {
+    const { state, binding } = boundReview();
+    expect(validateReviewedApplyBinding(binding, state, changedContext)).toBeTruthy();
+  });
+
+  test("an explicit in-dialog trash amendment remains confirmable", () => {
+    const { state, context, binding } = boundReview();
+    const amended = amendReviewedApplyMode(binding, { trash: true, overrideSizeLimit: false });
+    expect(
+      validateReviewedApplyBinding(amended, state, { ...context, trash: true }),
+    ).toBeUndefined();
+    expect(validateReviewedApplyBinding(binding, state, { ...context, trash: true })).toMatch(
+      /mode changed/,
+    );
+  });
+
+  test("mutation of the captured executable plan itself invalidates consent", () => {
+    const { state, context, binding } = boundReview();
+    binding.plan.selectedCandidateIds.push("danger");
+    expect(validateReviewedApplyBinding(binding, state, context)).toMatch(/apply request changed/);
   });
 });

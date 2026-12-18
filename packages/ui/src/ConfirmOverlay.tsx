@@ -64,6 +64,8 @@ export interface ConfirmOverlayProps {
   selectedCount: number;
   selectedBytes: number;
   dangerousCount: number;
+  /** Protected rows the scan explicitly refuses to queue. */
+  blockedCount?: number;
   /** Largest queued candidates by bytes - the last gate should name names. */
   previewPaths: string[];
   /** What the queue costs to bring back, one line. */
@@ -92,6 +94,7 @@ export function ConfirmOverlay({
   selectedCount,
   selectedBytes,
   dangerousCount,
+  blockedCount = 0,
   previewPaths,
   costLine,
   dryRun,
@@ -136,7 +139,8 @@ export function ConfirmOverlay({
             ? 18
             : 22) +
         (showDisk ? 3 : 0) +
-        (costLine ? 2 : 0)
+        (costLine ? 2 : 0) +
+        (blockedCount > 0 ? 1 : 0)
       }
       footer={
         <>
@@ -214,6 +218,13 @@ export function ConfirmOverlay({
       ))}
       {hidden > 0 ? (
         <text content={t`${fg(tokens.textDim)(`  …and ${hidden} more`)}`} wrapMode="none" />
+      ) : null}
+      {blockedCount > 0 ? (
+        <text
+          fg={tokens.textMuted}
+          content={`${blockedCount} blocked item${blockedCount === 1 ? "" : "s"} stay${blockedCount === 1 ? "s" : ""} protected`}
+          wrapMode="word"
+        />
       ) : null}
       {linkOnly ? (
         <text
