@@ -195,12 +195,15 @@ jobs:
           chmod 755 "$tmp/app/node_modules/@kitsunekode/sweep-engine-${{ matrix.id }}/bin/${{ matrix.binary }}"
           printf 'alpine-compat-smoke' > "$tmp/proj/node_modules/file"
           docker run --rm \
-            -v "$tmp/app:/app:ro" \
+            -v "$tmp/app:/fixture:ro" \
             -v "$tmp/proj:/work/proj:ro" \
-            node:20-alpine \
+            node:22-alpine \
             sh -eu -c '
               apk add --no-cache gcompat libc6-compat >/dev/null
-              out="$(node /app/node_modules/@kitsunekode/sweep/dist/sweep.js scan /work/proj --engine rust --json)"
+              # Bind mounts retain the runner UID. Install as the user that will
+              # execute the engine so the normal ownership checks still apply.
+              su node -c "umask 022 && cp -R /fixture /home/node/app"
+              out="$(su node -c "node /home/node/app/node_modules/@kitsunekode/sweep/dist/sweep.js scan /work/proj --engine rust --json")"
               printf "%s\n" "$out" | grep -q "node_modules"
             '
 
