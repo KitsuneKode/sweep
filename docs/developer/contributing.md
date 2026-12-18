@@ -1,5 +1,6 @@
 ---
 title: Contributing
+seoTitle: "Contributing to sweep: build, test, and documentation"
 description: Build and verify a local change without publishing it.
 ---
 
@@ -35,7 +36,7 @@ test faster. Review existing worktrees and dirty changes before integrating work
 
 ## Tooling performance
 
-Turbo 2.11.7 keeps dependency graphs across Bun and Cargo. Four-task concurrency
+Turbo 2.11.13 keeps dependency graphs across Bun and Cargo. Four-task concurrency
 limits simultaneous heavy work; its local cache evicts by age and a 1 GB target.
 Eviction is not a hard quota and does not bound Cargo's target directory.
 

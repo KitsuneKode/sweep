@@ -1,9 +1,9 @@
 ---
-title: Sweep documentation
+title: sweep documentation
 description: Find disposable build output, review it, and clean up deliberately.
 ---
 
-Sweep finds build artifacts across project trees so you can review what takes
+sweep finds build artifacts across project trees so you can review what takes
 space and remove the items you choose. It supports a plain CLI, saved plans,
 streaming JSON, and an interactive terminal UI.
 
@@ -16,9 +16,9 @@ candidates, and finding an item never means it has already been deleted.
 | ------------------------------------- | ------------------------------------------------------------------- |
 | Install and try a safe first scan     | [Get started](users/getting-started.md)                             |
 | Review and remove one artifact        | [Use the terminal UI](users/terminal-ui.md)                         |
-| Decide what Sweep is allowed to match | [Configure Sweep](users/configuration.md)                           |
+| Decide what sweep is allowed to match | [Configure sweep](users/configuration.md)                           |
 | Understand deletion and recovery      | [Safety and trash](users/safety.md)                                 |
-| Use Sweep in scripts                  | [Commands](users/commands.md) and [automation](users/automation.md) |
+| Use sweep in scripts                  | [Commands](users/commands.md) and [automation](users/automation.md) |
 | Understand platform and memory limits | [Platforms and large trees](users/platforms.md)                     |
 | Resolve an error                      | [Troubleshooting](users/troubleshooting.md)                         |
 | Assess performance claims             | [Benchmarks](developer/benchmarks.md)                               |

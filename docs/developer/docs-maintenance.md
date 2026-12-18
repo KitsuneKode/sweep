@@ -6,7 +6,7 @@ description: Maintain the public guides and the TanStack Start/Fumadocs app.
 Public content lives in repository-level `docs/`, with user and developer
 sections, `title`/`description` frontmatter and ordered `meta.json` navigation.
 This follows KitsuneSnipe's useful split between public guides and internal
-engineering notes. Sweep's internal decisions remain in `.docs/`; active execution
+engineering notes. sweep's internal decisions remain in `.docs/`; active execution
 plans remain in `.plans/`.
 
 The pages use ordinary Markdown so they can be read from a checkout today and

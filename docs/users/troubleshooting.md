@@ -1,5 +1,6 @@
 ---
 title: Troubleshooting
+seoTitle: "Troubleshoot sweep scans, engines, and cleanup results"
 description: Start from the error you see and recover without guessing what was deleted.
 ---
 
@@ -85,14 +86,14 @@ before sharing them.
 ## Legal POSIX backslash names under Bun
 
 Some Bun 1.4.2 `realpath` calls fail on a literal backslash in a POSIX name,
-even when the file is present. Sweep fails closed instead of substituting a
+even when the file is present. sweep fails closed instead of substituting a
 path. Use the Node CLI with `--engine js` for trash moves in those trees, or the
 native engine for supported scan/permanent-delete workflows. The full-screen UI
 requires Bun; it does not bypass failed canonicalization.
 
 ## Config and directory permissions
 
-On Linux/macOS, Sweep and `sweep doctor` reject automatically discovered
+On Linux/macOS, sweep and `sweep doctor` reject automatically discovered
 `.sweeprc` files, global configs, and the resolved sweep config directory
 (`$SWEEP_CONFIG_DIR`, else `$XDG_CONFIG_HOME/sweep`, else `~/.config/sweep`,
 along with its `journals` subdirectory when present) that are owned by another
@@ -103,5 +104,5 @@ directory passes `sweep doctor` because apply creates it with mode `0700`. To
 fix a refused file, run `chmod g-w .sweeprc` (or `chmod go-w .sweeprc` if
 world-writable), or pass `--config PATH` explicitly after reviewing it; for a
 refused config directory, run `chmod 700 <path>` (or `chmod go-w <path>`) on the
-absolute path reported by Sweep or `sweep doctor` (for example,
+absolute path reported by sweep or `sweep doctor` (for example,
 `chmod 700 ~/.config/sweep` when using the default location).
