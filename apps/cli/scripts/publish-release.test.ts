@@ -10,6 +10,7 @@ import {
   readNpmPackageRecord,
   resolveScopedTagTarget,
   runPublishRelease,
+  waitForNpmVisibility,
 } from "../../../scripts/publish-release.js";
 
 function git(cwd: string, args: string[]): string {
@@ -413,4 +414,45 @@ describe("publish-release no-op gate vs strict CI requirement", () => {
       }
     },
   );
+});
+
+describe("npm read-after-publish propagation", () => {
+  test("survives a slow replica with bounded backoff", async () => {
+    let now = 0;
+    const delays: number[] = [];
+    await waitForNpmVisibility(
+      () => (now < 180_000 ? "still missing" : null),
+      () => now,
+      async (ms) => {
+        delays.push(ms);
+        now += ms;
+      },
+    );
+    expect(delays.slice(0, 4)).toEqual([5000, 10000, 20000, 30000]);
+    expect(Math.max(...delays)).toBe(30_000);
+    expect(now).toBeGreaterThanOrEqual(180_000);
+  });
+  test("a missing package still blocks promotion at the deadline", async () => {
+    let now = 0;
+    await expect(
+      waitForNpmVisibility(
+        () => "missing engine",
+        () => now,
+        async (ms) => {
+          now += ms;
+        },
+      ),
+    ).rejects.toThrow("missing engine");
+    expect(now).toBe(600_000);
+  });
+  test("registry errors and mismatches never enter the retry loop", async () => {
+    let calls = 0;
+    await expect(
+      waitForNpmVisibility(() => {
+        calls++;
+        throw new Error("wrong gitHead");
+      }),
+    ).rejects.toThrow("wrong gitHead");
+    expect(calls).toBe(1);
+  });
 });
