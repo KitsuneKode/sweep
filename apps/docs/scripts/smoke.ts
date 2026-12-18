@@ -29,6 +29,11 @@ const pagePaths = ["/", "/integrations", ...(await paths(root))];
 let preview = false;
 for (const path of pagePaths) {
   const html = await readFile(resolve(client, `.${path}`, "index.html"), "utf8");
+  if (path === "/") {
+    assert.equal(html.match(/aria-controls="sample-folders"/g)?.length, 3);
+    assert.match(html, /id="sample-folders"[^>]*role="status"/);
+    assert.match(html, /Nothing is queued/);
+  }
   assert.match(html, /<h1[\s>]/, `${path}: prerendered heading is missing`);
   assert.match(html, /name="description"/, `${path}: description is missing`);
   assert.match(html, /property="og:locale" content="en_US"/, `${path}: og locale is missing`);

@@ -69,7 +69,7 @@ export function NotFound() {
       <h1>Nothing here to sweep</h1>
       <p className="nf-lead">This page doesn't exist. It may have moved, or the link has a typo.</p>
 
-      <div className="nf-term" data-ui aria-label="sweep scan output">
+      <div className="nf-term" data-ui role="group" aria-label="sweep scan output">
         <p className="nf-term-cmd">
           <span>$</span> sweep scan {pathname}
         </p>
@@ -82,6 +82,16 @@ export function NotFound() {
       </div>
 
       <nav className="nf-next" aria-label="Where to go next">
+        <p className="nf-links">
+          <Link to="/">Home</Link>
+          <Link to="/docs/$" params={{ _splat: "users/getting-started" }}>
+            Getting started
+          </Link>
+          <Link to="/docs/$" params={{ _splat: "" }}>
+            All docs
+          </Link>
+        </p>
+        {/* Suggestions arrive after the search answers; they go last so nothing above moves. */}
         {hits && hits.length > 0 && (
           <>
             <p>Closest pages</p>
@@ -94,15 +104,6 @@ export function NotFound() {
             </ul>
           </>
         )}
-        <p className="nf-links">
-          <Link to="/">Home</Link>
-          <Link to="/docs/$" params={{ _splat: "users/getting-started" }}>
-            Getting started
-          </Link>
-          <Link to="/docs/$" params={{ _splat: "" }}>
-            All docs
-          </Link>
-        </p>
       </nav>
     </main>
   );

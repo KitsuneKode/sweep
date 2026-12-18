@@ -74,7 +74,11 @@ export function Integrations() {
               Agents gather evidence with scan, inspect, doctor, and dry-run apply. Approval names
               the exact target and candidate IDs. A missing final report is unknown, never success.
             </p>
-            <pre>{`sweep scan . --json > sweep-plan.json
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="JSON automation commands"
+            >{`sweep scan . --json > sweep-plan.json
 sweep inspect --plan sweep-plan.json --json
 sweep apply --plan sweep-plan.json --dry-run --json`}</pre>
             <Link to="/docs/$" params={{ _splat: "users/automation" }}>
@@ -91,7 +95,11 @@ sweep apply --plan sweep-plan.json --dry-run --json`}</pre>
               CI can scan and upload a plan as evidence. Keep deletion out of unattended jobs unless
               a human reviewed that exact plan and explicitly authorized the apply step.
             </p>
-            <pre>{`- run: npm install -g @kitsunekode/sweep
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="CI workflow steps"
+            >{`- run: npm install -g @kitsunekode/sweep
 - run: sweep scan . --json > sweep-plan.json
 - run: sweep inspect --plan sweep-plan.json --json
 - uses: actions/upload-artifact@v4
