@@ -109,9 +109,15 @@ fn run() -> Result<(), CliFailure> {
         Some("apply") => run_apply(),
         Some("index") => run_index(),
         Some("tracked") => run_tracked(),
-        Some("--capabilities") => write_json_stdout(
-            &serde_json::json!({"applyControl": true, "planIdentity": true, "applyPreparation": true, "applyActivity": true}),
-        ),
+        Some("--capabilities") => write_json_stdout(&serde_json::json!({
+            "applyControl": true,
+            "planIdentity": true,
+            "applyPreparation": true,
+            "applyActivity": true,
+            "scanGitTracked": true,
+            "scanProjectActivity": true,
+            "trackedStatusHints": true
+        })),
         Some("--version" | "-V") => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -138,10 +144,14 @@ fn run() -> Result<(), CliFailure> {
 /// `U\t<path>\0` for repository paths whose tracked status could not be
 /// checked, and `R\t<path>\0` for directory candidates containing `.git`.
 fn run_tracked() -> Result<(), CliFailure> {
+    use std::collections::HashMap;
     use std::io::{Read, Write};
-    let status_mode = match arg(2)?.as_deref() {
-        None => false,
-        Some("--status") => true,
+    use sweep_engine::git_index::NestedGitStatus;
+
+    let (status_mode, hints_mode) = match arg(2)?.as_deref() {
+        None => (false, false),
+        Some("--status") => (true, false),
+        Some("--status-hints") => (true, true),
         Some(other) => {
             return Err(CliFailure::invalid_input(format!(
                 "unknown tracked option: {other}"
@@ -159,16 +169,45 @@ fn run_tracked() -> Result<(), CliFailure> {
         return Err(CliFailure::invalid_input("tracked input exceeds 256 MiB"));
     }
     let mut paths = Vec::new();
+    let mut nested_hints: HashMap<std::path::PathBuf, NestedGitStatus> = HashMap::new();
     for raw in input.split(|&byte| byte == 0).filter(|raw| !raw.is_empty()) {
         let text = std::str::from_utf8(raw)
             .map_err(|_| CliFailure::invalid_input("tracked paths must be UTF-8"))?;
-        let path = std::path::PathBuf::from(text);
+        let (hint, raw_path) = if hints_mode {
+            let Some((tag, path_text)) = text.split_once('\t') else {
+                return Err(CliFailure::invalid_input(
+                    "tracked --status-hints records must be <hint>\\t<path>",
+                ));
+            };
+            let hint = match tag {
+                "N" => Some(NestedGitStatus::NotFound),
+                "F" => Some(NestedGitStatus::Found),
+                "U" => Some(NestedGitStatus::Unknown),
+                "?" => None,
+                _ => {
+                    return Err(CliFailure::invalid_input(format!(
+                        "unknown tracked hint tag: {tag}"
+                    )));
+                }
+            };
+            (hint, path_text)
+        } else {
+            (None, text)
+        };
+        let path = std::path::PathBuf::from(raw_path);
         if !path.is_absolute() {
             return Err(CliFailure::invalid_input("tracked paths must be absolute"));
         }
+        if let Some(status) = hint {
+            nested_hints.insert(path.clone(), status);
+        }
         paths.push(path);
     }
-    let result = sweep_engine::git_index::tracked_paths(&paths);
+    let result = if nested_hints.is_empty() {
+        sweep_engine::git_index::tracked_paths(&paths)
+    } else {
+        sweep_engine::git_index::tracked_paths_with_hints(&paths, &nested_hints)
+    };
     let mut out = Vec::new();
     if status_mode {
         out.extend_from_slice(b"SWEEP_TRACKED_V4\0");
@@ -417,6 +456,21 @@ struct ScanCompletedSummary {
 fn run_scan() -> Result<(), CliFailure> {
     let target_dir = arg(2)?
         .ok_or_else(|| CliFailure::invalid_input("scan requires a target directory argument"))?;
+    let mut with_git_tracked = false;
+    let mut with_project_activity = false;
+    let mut arg_index = 3;
+    while let Some(flag) = arg(arg_index)? {
+        match flag.as_str() {
+            "--with-git-tracked" => with_git_tracked = true,
+            "--with-project-activity" => with_project_activity = true,
+            other => {
+                return Err(CliFailure::invalid_input(format!(
+                    "unknown scan option: {other}"
+                )));
+            }
+        }
+        arg_index += 1;
+    }
 
     let (config, selection_policy, exact, json_stream, limits) = match read_stdin_if_present()? {
         Some(input) => {
@@ -441,6 +495,17 @@ fn run_scan() -> Result<(), CliFailure> {
             sweep_types::ScanLimits::default(),
         ),
     };
+
+    if with_git_tracked && json_stream {
+        return Err(CliFailure::invalid_input(
+            "--with-git-tracked cannot be combined with jsonStream",
+        ));
+    }
+    if with_project_activity && json_stream {
+        return Err(CliFailure::invalid_input(
+            "--with-project-activity cannot be combined with jsonStream",
+        ));
+    }
 
     // The JS side rejects patterns past this length at config load; the engine
     // re-checks because stdin JSON is itself an untrusted boundary - nothing
@@ -542,6 +607,8 @@ fn run_scan() -> Result<(), CliFailure> {
                     exact,
                     hooks,
                     limits,
+                    git_tracked: false,
+                    project_activity: false,
                 },
             );
             // Drop wakes the timer immediately on success or failure. A
@@ -584,6 +651,8 @@ fn run_scan() -> Result<(), CliFailure> {
             exact,
             hooks: ScanHooks::default(),
             limits,
+            git_tracked: with_git_tracked,
+            project_activity: with_project_activity,
         },
     )
     .map_err(CliFailure::from)?;
