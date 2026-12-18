@@ -10,6 +10,7 @@ import { builtinModules } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { assertPublicBytes, cliPayloadFiles } from "./release-privacy.js";
 
 // Bun exposes some npm-package polyfills (e.g. "ws", "undici") in `builtinModules`
 // that are NOT standard Node.js builtins; treat them as bare npm packages so an
@@ -704,27 +705,42 @@ export function readPackedTarball(
     const typeFlag = header[156];
     const dataStart = offset + 512;
 
-    if (fullName && (typeFlag === 0 || typeFlag === 48) /* '0' */) {
-      const normalized = fullName.replace(/^\.\//, "").replace(/^package\//, "");
-      entries.add(normalized);
-      const payload = tar.subarray(dataStart, dataStart + size);
-      if (normalized === "package.json") {
-        manifest = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    if (
+      !/^[0-7]+$/.test(sizeOctal) ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      dataStart + size > tar.length ||
+      (typeFlag !== 0 && typeFlag !== 48) ||
+      !fullName.startsWith("package/")
+    ) {
+      throw new Error("Invalid CLI release archive entry");
+    }
+    const normalized = fullName.slice("package/".length);
+    if (!cliPayloadFiles.has(normalized) || entries.has(normalized)) {
+      throw new Error("Unexpected CLI release archive entry");
+    }
+    entries.add(normalized);
+    const payload = tar.subarray(dataStart, dataStart + size);
+    assertPublicBytes(payload);
+    if (normalized === "package.json") {
+      manifest = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    }
+    if (extractRoot) {
+      const outPath = resolve(extractRoot, normalized);
+      const rel = relative(extractRoot, outPath);
+      if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+        throw new Error(`tarball entry escapes extraction root: ${fullName}`);
       }
-      if (extractRoot) {
-        const outPath = resolve(extractRoot, normalized);
-        const rel = relative(extractRoot, outPath);
-        if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
-          throw new Error(`tarball entry escapes extraction root: ${fullName}`);
-        }
-        mkdirSync(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, payload);
-      }
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, payload);
     }
 
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
 
+  if (tar.subarray(offset).some((byte) => byte !== 0))
+    throw new Error("Unexpected CLI release archive trailer");
+  if (entries.size !== cliPayloadFiles.size) throw new Error("Incomplete CLI release archive");
   return { entries, manifest };
 }
 
