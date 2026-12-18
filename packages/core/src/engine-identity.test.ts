@@ -147,15 +147,42 @@ function spawnCopy(path: string) {
 const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
 
 test("the spawned process must still be the verified engine", async () => {
+  const linux = process.platform === "linux";
+  // Linux proves the process image. Use a native shell copy that prints a
+  // post-exec ready byte and then stays alive: output is the synchronization
+  // point production uses, so the assertion never samples fork's pre-exec image.
   const engine = join(root, exe("engine"));
-  copyFileSync(nativeSample(), engine);
+  copyFileSync(linux ? realpathSync("/bin/sh") : nativeSample(), engine);
   chmodSync(engine, 0o700);
   const identity = captureEngineIdentity(engine);
-  const { child, stop } = spawnCopy(engine);
+  if (!linux) {
+    const { child, stop } = spawnCopy(engine);
+    try {
+      expect(() => assertSpawnedEngine(child.pid!, identity)).not.toThrow();
+    } finally {
+      await stop();
+    }
+    return;
+  }
+  // Block in the shell builtin until the parent closes stdin. An external
+  // sleep could outlive the shell and keep its output pipe open.
+  const child = spawn(engine, ["-c", "printf ready; read -r done"], {
+    argv0: "sh",
+    timeout: 3000,
+    killSignal: "SIGKILL",
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   try {
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdout.once("data", () => resolve());
+      child.once("exit", () => reject(new Error("ready fixture exited before output")));
+    });
     expect(() => assertSpawnedEngine(child.pid!, identity)).not.toThrow();
   } finally {
-    await stop();
+    child.stdin.end();
+    await closed;
   }
 });
 

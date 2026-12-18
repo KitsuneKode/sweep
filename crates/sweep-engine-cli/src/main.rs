@@ -114,6 +114,7 @@ fn run() -> Result<(), CliFailure> {
             "planIdentity": true,
             "applyPreparation": true,
             "applyActivity": true,
+            "execHandshake": true,
             "scanGitTracked": true,
             "scanProjectActivity": true,
             "trackedStatusHints": true
@@ -1031,6 +1032,10 @@ fn install_console_control() -> Result<(), CliFailure> {
 }
 
 fn run_apply_controlled() -> Result<(), CliFailure> {
+    // Prove exec reached this engine before the host sends the destructive
+    // plan. The host verifies /proc/<pid>/exe only after this line arrives;
+    // without a post-exec synchronization point that check is a timing race.
+    write_json_line(&serde_json::json!({"type":"engine_ready"})).map_err(CliFailure::failure)?;
     let mut reader = BufReader::new(io::stdin());
     let mut line = Vec::new();
     reader

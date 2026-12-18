@@ -166,9 +166,9 @@ for (const shape of ["before-begin", "regression", "unsafe-number", "after-delet
         binary,
         `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true,"applyActivity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"applyActivity":true,"execHandshake":true}\\n');
 } else {
-  process.stdout.write(${JSON.stringify(events.map((event) => JSON.stringify(event)).join("\n") + "\n")});
+  process.stdout.write('{"type":"engine_ready"}\\n' + ${JSON.stringify(events.map((event) => JSON.stringify(event)).join("\n") + "\n")});
 }
 `,
       );
@@ -680,6 +680,45 @@ if (process.argv[2] === "--capabilities") {
   },
 );
 
+test.skipIf(process.platform === "win32")(
+  "rust: the apply plan is not sent before the post-exec handshake",
+  async () => {
+    mkdirSync(dir("node_modules"));
+    const { plan } = await scanToPlan(tmpDir, DEFAULT_CONFIG);
+    const binary = dir("handshake-engine");
+    const ordering = dir("input-ordering");
+    writeFileSync(
+      binary,
+      `#!/usr/bin/env bun
+import {writeFileSync} from "node:fs";
+if (process.argv[2] === "--capabilities") {
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"execHandshake":true}\\n');
+  process.exit(0);
+}
+let ready = false;
+process.stdin.once("data", () => {
+  writeFileSync(${JSON.stringify(ordering)}, ready ? "after" : "before");
+  process.exit(4);
+});
+setTimeout(() => {
+  ready = true;
+  process.stdout.write('{"type":"engine_ready"}\\n');
+}, 50);
+`,
+    );
+    chmodSync(binary, 0o700);
+    const previous = process.env.SWEEP_ENGINE_PATH;
+    process.env.SWEEP_ENGINE_PATH = binary;
+    try {
+      await expect(applyPlanWithBackend(plan, "rust")).rejects.toThrow();
+      expect(readFileSync(ordering, "utf8")).toBe("after");
+    } finally {
+      if (previous === undefined) delete process.env.SWEEP_ENGINE_PATH;
+      else process.env.SWEEP_ENGINE_PATH = previous;
+    }
+  },
+);
+
 /**
  * A fake engine that passes every check. With `swapTo`, answering the
  * capability check renames that file over its own path, so the file at the
@@ -694,11 +733,13 @@ const arg = process.argv[2];
 if (arg === "--version") { process.stdout.write("sweep-engine 0.0.0\\n"); process.exit(0); }
 if (arg === "--capabilities") {
   ${swapTo ? `renameSync(${JSON.stringify(swapTo)}, ${JSON.stringify(path)});` : ""}
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"execHandshake":true}\\n');
   process.exit(0);
 }
-if (arg === "apply") writeFileSync(${JSON.stringify(marker)}, "apply started");
-process.exit(4);
+if (arg === "apply") {
+  process.stdout.write('{"type":"engine_ready"}\\n');
+  process.stdin.once("data", () => writeFileSync(${JSON.stringify(marker)}, "apply started"));
+} else process.exit(4);
 `,
   );
   chmodSync(path, 0o700);
@@ -902,9 +943,10 @@ for (const failure of ["exit", "bad-report"] as const) {
         binary,
         `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"execHandshake":true}\\n');
   process.exit(0);
 }
+process.stdout.write('{"type":"engine_ready"}\\n');
 process.stdout.write(${JSON.stringify(JSON.stringify({ type: "apply_begin", candidateId: plan.selectedCandidateIds[0] }) + "\n")});
 ${failure === "exit" ? "process.exit(4);" : "process.stdout.write('invalid JSON\\n'); process.exit(0);"}
 `,
@@ -937,9 +979,10 @@ test.skipIf(process.platform === "win32")(
       binary,
       `#!/usr/bin/env bun
 if (process.argv[2] === "--capabilities") {
-  process.stdout.write('{"applyControl":true,"planIdentity":true}\\n');
+  process.stdout.write('{"applyControl":true,"planIdentity":true,"execHandshake":true}\\n');
   process.exit(0);
 }
+process.stdout.write('{"type":"engine_ready"}\\n');
 setInterval(() => {}, 1000);
 let data = "";
 let announced = false;
@@ -1105,13 +1148,14 @@ test.skipIf(process.platform === "win32")(
       `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args.includes("--capabilities")) {
-  process.stdout.write(JSON.stringify({ applyControl: true, planIdentity: true }) + "\\n");
+  process.stdout.write(JSON.stringify({ applyControl: true, planIdentity: true, execHandshake: true }) + "\\n");
   process.exit(0);
 }
 if (args.includes("--version")) {
   process.stdout.write("sweep-engine 0.5.2\\n");
   process.exit(0);
 }
+process.stdout.write('{"type":"engine_ready"}\\n');
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
