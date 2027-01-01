@@ -4,6 +4,7 @@ import { bold, dim, fg, StyledText, t, type TextChunk } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { ArtifactList } from "./ArtifactList.js";
 import { ActionButton } from "./ActionButton.js";
+import { EmptyNotice, fitWording, NoticeColumn, noMatchWording } from "./EmptyNotice.js";
 import { PatternPanel } from "./PatternPanel.js";
 import { ScopeSidebar } from "./ScopeSidebar.js";
 import { DotMatrix, DotStrip } from "./widgets.js";
@@ -292,31 +293,38 @@ export function ReviewPane({
         ) : emptyScan ? (
           <ScanningPanel
             tokens={tokens}
+            width={artifactPaneInnerWidth}
             scannedDirs={state.scannedDirs}
             currentDir={state.scanCurrentDir}
           />
         ) : scopeEmpty ? (
-          <box flexGrow={1} justifyContent="center" alignItems="center" padding={2} gap={1}>
-            <text content="No artifacts in this scope." fg={tokens.textMuted} wrapMode="none" />
-            <text content="h or esc returns to all scopes." fg={tokens.textDim} wrapMode="none" />
-          </box>
+          <EmptyNotice
+            tokens={tokens}
+            width={artifactPaneInnerWidth}
+            message="No artifacts in this scope."
+            hint={["h or esc returns to all scopes.", "esc returns to all", "esc back"]}
+          />
         ) : nothingFound ? (
-          <box flexGrow={1} justifyContent="center" alignItems="center" padding={2}>
-            <text
-              content={
-                hasFilter
-                  ? state.filter.length > 0
-                    ? `No artifacts match "${sanitizeTerminalText(state.filter)}".`
-                    : "No artifacts match the current filter."
+          <EmptyNotice
+            tokens={tokens}
+            width={artifactPaneInnerWidth}
+            message={
+              state.filter.length > 0
+                ? noMatchWording(
+                    "artifacts",
+                    sanitizeTerminalText(state.filter),
+                    artifactPaneInnerWidth,
+                  )
+                : hasFilter
+                  ? "No artifacts match the current filter."
                   : "No artifacts found."
-              }
-              fg={tokens.textMuted}
-            />
-            <text
-              content={hasFilter ? "esc clears the filter. / to search." : "r rescans from disk."}
-              fg={tokens.textDim}
-            />
-          </box>
+            }
+            hint={
+              hasFilter
+                ? ["esc clears the filter. / to search.", "esc clears the filter", "esc clears"]
+                : ["r rescans from disk.", "r rescans"]
+            }
+          />
         ) : (
           <ArtifactList
             rows={displayRows}
@@ -362,36 +370,58 @@ function tailPath(dir: string, max: number): string {
  */
 function ScanningPanel({
   tokens,
+  width,
   scannedDirs,
   currentDir,
 }: {
   tokens: ThemeTokens;
+  width: number;
   scannedDirs: number;
   currentDir: string | null;
 }) {
+  const { height } = useTerminalDimensions();
   return (
-    <box flexGrow={1} justifyContent="center" alignItems="center" padding={2} gap={1}>
-      <DotMatrix tokens={tokens} pattern="pulseRings" />
-      <text content="" />
-      <text content="Scanning for artifacts" fg={tokens.text} wrapMode="word" />
+    <NoticeColumn>
+      {/* The animation is the first thing a short pane gives up. */}
+      {height >= 20 ? (
+        <box flexShrink={0} alignItems="center" paddingBottom={1}>
+          <DotMatrix tokens={tokens} pattern="pulseRings" />
+        </box>
+      ) : null}
+      <text
+        content={clipCells("Scanning for artifacts", width)}
+        fg={tokens.text}
+        wrapMode="none"
+        height={1}
+        flexShrink={0}
+      />
+      <text
+        content={fitWording(
+          ["Ctrl+C stop · m pause / resume animation", "Ctrl+C stop · m pause", "Ctrl+C stop"],
+          width,
+        )}
+        fg={tokens.textDim}
+        wrapMode="none"
+        height={1}
+        flexShrink={0}
+      />
       <text
         content={
           currentDir !== null
-            ? tailPath(currentDir, 40)
-            : scannedDirs > 0
-              ? `${scannedDirs.toLocaleString()} directories walked`
-              : "Walking the project tree…"
+            ? tailPath(currentDir, Math.min(40, width))
+            : clipCells(
+                scannedDirs > 0
+                  ? `${scannedDirs.toLocaleString()} directories walked`
+                  : "Walking the project tree…",
+                width,
+              )
         }
         fg={tokens.textMuted}
         wrapMode="none"
+        height={1}
+        flexShrink={0}
       />
-      <text content="" />
-      <text
-        content="Ctrl+C stop · m pause / resume animation"
-        fg={tokens.textDim}
-        wrapMode="word"
-      />
-    </box>
+    </NoticeColumn>
   );
 }
 

@@ -586,6 +586,10 @@ real filesystem or qualify physical terminal transport. Its input samples are
 sparse observations, not a release p99 guarantee. Do not raise application
 resource limits based on this probe alone.
 
+To check that a search with no match stays readable while a real terminal
+shrinks, run `bun run build` and then `python3 scripts/smoke-small-ui.py`. It
+owns its temporary tree and removes nothing.
+
 For focused deletion through a Linux pseudo-terminal after `bun run build` and
 `bun run engine:build`:
 
