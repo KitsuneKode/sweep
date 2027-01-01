@@ -4,6 +4,7 @@ import { bold, fg, StyledText, t } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton } from "./ActionButton.js";
+import { noMatchWording } from "./EmptyNotice.js";
 import { SelectableRow } from "./SelectableRow.js";
 import { ScrollbarColumn, scrollbarModel } from "./ScrollbarColumn.js";
 import { cellWidth, clipCells } from "./text-cells.js";
@@ -312,7 +313,11 @@ export function PatternPanel({
               <text
                 content={
                   filterActive
-                    ? `No patterns match "${sanitizeTerminalText(state.patternFilter)}".`
+                    ? noMatchWording(
+                        "patterns",
+                        sanitizeTerminalText(state.patternFilter),
+                        paneWidth,
+                      )
                     : "No patterns."
                 }
                 fg={tokens.textMuted}

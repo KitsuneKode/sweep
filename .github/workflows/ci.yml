@@ -208,6 +208,9 @@ jobs:
           python3 scripts/smoke-focused-ui.py --exit-signal SIGHUP
           python3 scripts/smoke-focused-ui.py --exit-signal SIGTERM
 
+      - name: Keep the no-results notice readable when a real terminal shrinks
+        run: python3 scripts/smoke-small-ui.py
+
       - name: Qualify terminal close during active native removal
         run: |
           python3 scripts/smoke-active-ui.py --exit-signal SIGHUP
